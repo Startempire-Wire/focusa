@@ -2449,6 +2449,7 @@ async fn phase_license(args: &InstallArgs, channel: Channel) -> Result<String> {
         .ok_or_else(|| anyhow!("HOME not set; cannot resolve authority entitlement"))?;
     let config_dir = home.join(".config/focusa");
     let required_feature = install_channel_feature(channel);
+    let entitlement_requirement = installer_entitlement_requirement(required_feature);
 
     if let Some(snapshot) = resolve_installer_entitlement(&config_dir, required_feature)? {
         return Ok(format!(
@@ -2459,7 +2460,7 @@ async fn phase_license(args: &InstallArgs, channel: Channel) -> Result<String> {
     }
     if args.reuse_existing_license {
         bail!(
-            "E_AUTHORITY_EXISTING_UNUSABLE: existing signed authority lease is missing, expired, revoked, or lacks {required_feature}; reactivate before upgrade"
+            "E_AUTHORITY_EXISTING_UNUSABLE: existing signed authority lease is missing, expired, revoked, or does not satisfy {entitlement_requirement}; reactivate before upgrade"
         );
     }
     let legacy_path = config_dir.join("license.json");
@@ -2500,7 +2501,7 @@ async fn phase_license(args: &InstallArgs, channel: Channel) -> Result<String> {
     let snapshot =
         resolve_installer_entitlement(&config_dir, required_feature)?.ok_or_else(|| {
             anyhow!(
-                "E_AUTHORITY_LEASE_UNUSABLE: authority authorization completed without a usable signed product/channel lease"
+                "E_AUTHORITY_LEASE_UNUSABLE: authority authorization completed without a usable signed product lease and any required premium channel grant"
             )
         })?;
     if let Some(migration) = pending_migration {
@@ -2605,7 +2606,7 @@ fn migration_entry(
 
 fn resolve_installer_entitlement(
     config_dir: &std::path::Path,
-    required_feature: &str,
+    required_feature: Option<&str>,
 ) -> Result<Option<EntitlementSnapshot>> {
     let identity = load_or_create_node_identity(config_dir, "focusa")
         .context("resolve node identity for authority entitlement")?;
@@ -2621,24 +2622,31 @@ fn resolve_installer_entitlement(
         embedded_production_trust_roots(),
         &context,
     );
-    if !matches!(
-        snapshot.state,
-        EntitlementState::Active | EntitlementState::OfflineGrace
-    ) || snapshot.product != "focusa"
-        || !snapshot
-            .features
-            .get(required_feature)
-            .copied()
-            .unwrap_or(false)
-    {
+    if !installer_entitlement_is_usable(&snapshot, required_feature) {
         return Ok(None);
     }
     Ok(Some(snapshot))
 }
 
+fn installer_entitlement_is_usable(
+    snapshot: &EntitlementSnapshot,
+    required_feature: Option<&str>,
+) -> bool {
+    matches!(
+        snapshot.state,
+        EntitlementState::Active | EntitlementState::OfflineGrace
+    ) && snapshot.product == "focusa"
+        && required_feature
+            .is_none_or(|feature| snapshot.features.get(feature).copied().unwrap_or(false))
+}
+
+fn installer_entitlement_requirement(required_feature: Option<&str>) -> &str {
+    required_feature.unwrap_or("base Focusa product authorization")
+}
+
 async fn acquire_installer_entitlement(
     config_dir: &std::path::Path,
-    required_feature: &str,
+    required_feature: Option<&str>,
     json_output: bool,
 ) -> Result<()> {
     let identity = load_or_create_node_identity(config_dir, "focusa")
@@ -2647,7 +2655,7 @@ async fn acquire_installer_entitlement(
         request_id: uuid::Uuid::now_v7(),
         product: "focusa".into(),
         node_id: identity.node_id.clone(),
-        requested_features: vec![required_feature.into()],
+        requested_features: required_feature.map(str::to_owned).into_iter().collect(),
     };
     let origin = std::env::var("FOCUSA_AUTHORITY_ORIGIN")
         .unwrap_or_else(|_| "https://wpuiai.com/wp-json/wpuiai-ai-cloud/v1/".into());
@@ -2739,16 +2747,11 @@ async fn acquire_installer_entitlement(
     let (state, snapshot) =
         PersistedAuthorityState::from_verified_envelopes(key_set, lease, &roots, &context)
             .context("verify issued authority lease")?;
-    if !matches!(
-        snapshot.state,
-        EntitlementState::Active | EntitlementState::OfflineGrace
-    ) || !snapshot
-        .features
-        .get(required_feature)
-        .copied()
-        .unwrap_or(false)
-    {
-        bail!("E_AUTHORITY_LEASE_UNUSABLE: issued lease does not grant {required_feature}");
+    if !installer_entitlement_is_usable(&snapshot, required_feature) {
+        bail!(
+            "E_AUTHORITY_LEASE_UNUSABLE: issued lease does not satisfy {}",
+            installer_entitlement_requirement(required_feature)
+        );
     }
     let handle = CredentialHandle::for_node("focusa", &identity.node_id)
         .context("derive protected refresh-credential handle")?;
@@ -2826,15 +2829,19 @@ async fn authorize_installer_activation_flow(
             outcome.presenter_state
         );
     }
-    let _ = channel; // channel grants are validated by phase_license after this.
+    let _ = channel; // Channel requirements are validated by phase_license after this.
     Ok(())
 }
 
-fn install_channel_feature(channel: Channel) -> &'static str {
+fn install_channel_feature(channel: Channel) -> Option<&'static str> {
     match channel {
-        Channel::Stable => "focusa.install.channel.stable",
-        Channel::Preview => "focusa.install.channel.preview",
-        Channel::Nightly => "focusa.install.channel.nightly",
+        // Stable installation still requires a verified base-product lease.
+        // The channel itself is not a premium feature; this also keeps manual
+        // security upgrades usable with older signed leases that predate the
+        // explicit stable-channel claim.
+        Channel::Stable => None,
+        Channel::Preview => Some("focusa.install.channel.preview"),
+        Channel::Nightly => Some("focusa.install.channel.nightly"),
     }
 }
 
@@ -5298,6 +5305,123 @@ mod install_e6_failure_matrix_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SIGNED_BASE_LEASE_FIXTURE: &str =
+        include_str!("../../../focusa-license/tests/fixtures/spec152-authority-golden-vector.json");
+
+    #[derive(serde::Deserialize)]
+    struct SignedBaseLeaseFixture {
+        root_key_id: String,
+        root_public_key_b64: String,
+        key_set_envelope: SignedEnvelope,
+        lease_envelope: SignedEnvelope,
+    }
+
+    fn resolve_signed_base_lease_fixture(
+        expected_node_id: &str,
+    ) -> std::result::Result<
+        EntitlementSnapshot,
+        focusa_license::authority_store::AuthorityStoreError,
+    > {
+        let fixture: SignedBaseLeaseFixture =
+            serde_json::from_str(SIGNED_BASE_LEASE_FIXTURE).expect("signed lease fixture parses");
+        let roots_json = serde_json::to_string(&std::collections::BTreeMap::from([(
+            fixture.root_key_id,
+            fixture.root_public_key_b64,
+        )]))
+        .expect("trust-root fixture serializes");
+        let roots = focusa_license::authority_store::parse_production_trust_roots(&roots_json)?;
+        let context = LeaseVerificationContext {
+            expected_product: "focusa".into(),
+            expected_node_id: expected_node_id.into(),
+            now: "2026-08-03T00:00:00Z".parse().expect("fixture time parses"),
+            minimum_sequence: None,
+            expected_previous_digest: None,
+        };
+        let (_, snapshot) = PersistedAuthorityState::from_verified_envelopes(
+            fixture.key_set_envelope,
+            fixture.lease_envelope,
+            &roots,
+            &context,
+        )?;
+        Ok(snapshot)
+    }
+
+    #[test]
+    fn v0_9_207_style_signed_base_lease_allows_manual_stable_upgrade() {
+        let snapshot = resolve_signed_base_lease_fixture("node-golden-001")
+            .expect("older signed base lease verifies");
+        assert_eq!(snapshot.state, EntitlementState::Active);
+        assert_eq!(snapshot.product, "focusa");
+        assert_eq!(
+            snapshot.features.get("focusa.install.channel.stable"),
+            None,
+            "the regression fixture intentionally predates the explicit stable claim"
+        );
+        assert_eq!(install_channel_feature(Channel::Stable), None);
+        assert!(installer_entitlement_is_usable(
+            &snapshot,
+            install_channel_feature(Channel::Stable)
+        ));
+        assert!(
+            resolve_signed_base_lease_fixture("foreign-node").is_err(),
+            "stable upgrade admission must not weaken signed node binding"
+        );
+    }
+
+    #[test]
+    fn fresh_stable_install_still_requires_signed_base_authorization() {
+        let unactivated = EntitlementSnapshot::unactivated("focusa", "node-golden-001");
+        let recovery_only = EntitlementSnapshot::recovery_only(
+            "focusa",
+            "node-golden-001",
+            "authority_lease_verification_failed",
+        );
+        assert!(!installer_entitlement_is_usable(&unactivated, None));
+        assert!(!installer_entitlement_is_usable(&recovery_only, None));
+
+        let signed = resolve_signed_base_lease_fixture("node-golden-001")
+            .expect("signed base authorization verifies");
+        assert!(installer_entitlement_is_usable(&signed, None));
+    }
+
+    #[test]
+    fn premium_update_paths_remain_feature_gated() {
+        let signed = resolve_signed_base_lease_fixture("node-golden-001")
+            .expect("signed base authorization verifies");
+        for (channel, feature) in [
+            (Channel::Preview, "focusa.install.channel.preview"),
+            (Channel::Nightly, "focusa.install.channel.nightly"),
+        ] {
+            let required = install_channel_feature(channel);
+            assert_eq!(required, Some(feature));
+            assert!(!installer_entitlement_is_usable(&signed, required));
+
+            let mut entitled = signed.clone();
+            entitled.features.insert(feature.into(), true);
+            assert!(installer_entitlement_is_usable(&entitled, required));
+        }
+
+        for mode in [
+            focusa_core::update::UpdateMode::Automatic,
+            focusa_core::update::UpdateMode::Scheduled,
+        ] {
+            let mut policy = UpdatePolicy::default_for_license("operator", &[], false);
+            policy.mode = mode;
+            policy.refresh_auto_apply_authority(&[], false);
+            assert_eq!(
+                policy.premium_update_required(),
+                Some("focusa.update.unattended")
+            );
+            assert!(!policy.auto_apply_allowed);
+            assert!(
+                policy
+                    .auto_apply_blocked_until
+                    .iter()
+                    .any(|reason| reason == "license_disallows_unattended_apply")
+            );
+        }
+    }
 
     #[tokio::test]
     async fn signed_install_digests_bind_bytes_tag_and_asset_without_fallback() {
