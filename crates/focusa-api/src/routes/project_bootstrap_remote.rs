@@ -536,6 +536,90 @@ mod tests {
     }
 
     #[test]
+    fn controller_attested_identity_owns_exact_root_below_controller_git_ancestor() {
+        let ancestor = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(ancestor.path().join(".git/refs/heads")).unwrap();
+        std::fs::create_dir(ancestor.path().join(".git/objects")).unwrap();
+        std::fs::write(
+            ancestor.path().join(".git/config"),
+            "[core]\n\trepositoryformatversion = 0\n\tbare = false\n",
+        )
+        .unwrap();
+        std::fs::write(ancestor.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let nested = ancestor.path().join("workspace");
+        std::fs::create_dir(&nested).unwrap();
+
+        let local = crate::routes::project::project_identity_payload_for_scope(
+            nested.to_str(),
+            nested.to_str(),
+            None,
+        );
+        assert_eq!(local["canonical"], false);
+        assert!(
+            local["project_identity"]["mismatches"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| {
+                    item["source"].as_str() == Some("git_common_dir")
+                        && item["actual"].as_str() == ancestor.path().to_str()
+                }))
+        );
+
+        let mut binding: RemoteWorkspaceBinding =
+            serde_json::from_value(target("nested-exact")).unwrap();
+        binding.roots.canonical_remote_root = nested.to_str().unwrap().into();
+        binding.state.status = focusa_core::remote_workspace::BindingStatus::Verified;
+        binding.transport.verified_at = Some(chrono::Utc::now().to_rfc3339());
+        let authority = RemoteOnboardingAuthority {
+            binding,
+            principal_id: "principal:admin-token".into(),
+        };
+
+        let targets = [authority.binding.clone()];
+        let continuity = authority.binding.session.continuity_id.as_str();
+        assert_eq!(
+            select_read_target(
+                &targets,
+                nested.to_str().unwrap(),
+                continuity,
+                Some("nested-exact"),
+                None,
+            )
+            .unwrap(),
+            "nested-exact"
+        );
+        assert!(
+            select_read_target(
+                &targets,
+                ancestor.path().to_str().unwrap(),
+                continuity,
+                Some("nested-exact"),
+                None,
+            )
+            .is_err()
+        );
+
+        let packet = crate::routes::project::attested_identity_payload(&authority, None);
+        assert_eq!(packet["status"], "completed");
+        assert_eq!(packet["canonical"], true);
+        assert_eq!(packet["project_identity"]["status"], "verified");
+        assert_eq!(
+            packet["project_identity"]["project_root"],
+            nested.to_str().unwrap()
+        );
+        assert_eq!(
+            packet["project_identity"]["scope_ref"]["scope_id"],
+            "remote-workspace:nested-exact"
+        );
+        assert_eq!(
+            packet["controller_binding"]["canonical_remote_root"],
+            nested.to_str().unwrap()
+        );
+        assert_eq!(packet["controller_binding"]["status"], "verified");
+        assert_eq!(packet["project_identity"]["mismatches"], json!([]));
+        assert_eq!(packet["verification"]["verified"], true);
+    }
+
+    #[test]
     fn remote_successor_is_selected_without_changing_initial_readiness_identity() {
         use focusa_core::scoped_state::ScopeRef;
         use focusa_core::types::{FocusaSessionIdentity, HltLedgerEntry, TrajectoryLadderEvent};
