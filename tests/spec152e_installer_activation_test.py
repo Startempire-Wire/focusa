@@ -65,7 +65,7 @@ expect('"installer"' in FLOW and '"official_installer"' in FLOW,
 expect("activation_flow::interactive_available()" in INSTALL
        or "interactive_available()" in INSTALL,
        "phase_license routes through the shared flow when interactive")
-expect("acquire_installer_entitlement(&config_dir, &required_feature, args.json).await?" in INSTALL,
+expect("acquire_installer_entitlement(&config_dir, required_feature, args.json).await?" in INSTALL,
        "noninteractive device-code authorization remains the fallback")
 expect("E_AUTHORITY_ACTIVATION_UNSETTLED" in INSTALL,
        "unsettled activation fails closed without a lease")
