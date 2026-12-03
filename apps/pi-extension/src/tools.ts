@@ -30,7 +30,7 @@ export function toolResult(
   };
 }
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { canonicalDaemonNorthStarReadiness, northStarRecoveryNotice, northStarRecoveryTools } from "./north-star.js";
 import { Type } from "@sinclair/typebox";
 import { createHash } from "crypto";
@@ -9506,7 +9506,7 @@ pi.registerTool({
       "If missing or unreadable, inspect the original attachment without replacing the assignment.",
       "If canonical=false, state degraded status and avoid treating it as canonical truth.",
     ],
-    async execute(_id, params) {
+    async execute(_id, params): Promise<AgentToolResult<Record<string, unknown>>> {
       const p = params as {
         workpoint_id?: string;
         continuity_id?: string;
@@ -9624,8 +9624,8 @@ pi.registerTool({
                 .join("\n");
       const v2 = res.body?.resume_packet_v2 || null;
       const canonical = res.body?.canonical === true;
-      let actionAuthority = res.ok && requestVerdict.accepted;
-      let matchesCurrentAskScope = actionAuthority;
+      let actionAuthority: boolean = res.ok && requestVerdict.accepted;
+      let matchesCurrentAskScope: boolean = actionAuthority;
       let scopeConflictReason = !res.ok
         ? "resume_transport_failed"
         : requestVerdict.accepted
