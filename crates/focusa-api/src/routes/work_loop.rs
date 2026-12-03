@@ -939,6 +939,7 @@ pub(crate) fn writer_lease_expiry(now: DateTime<Utc>) -> DateTime<Utc> {
     now + chrono::Duration::milliseconds(WRITER_LEASE_TTL_MS)
 }
 
+#[cfg(test)]
 fn acquire_writer_for_key(
     claims: &mut std::collections::HashMap<String, WriterLease>,
     key: String,
@@ -946,6 +947,29 @@ fn acquire_writer_for_key(
     fencing_token: u64,
     now: DateTime<Utc>,
 ) -> Result<WriterLease, (StatusCode, Json<Value>)> {
+    acquire_target_writer(claims, key, writer_id, fencing_token, now, None)
+}
+
+fn acquire_target_writer(
+    claims: &mut std::collections::HashMap<String, WriterLease>,
+    key: String,
+    writer_id: String,
+    fencing_token: u64,
+    now: DateTime<Utc>,
+    workpoint_target: Option<Uuid>,
+) -> Result<WriterLease, (StatusCode, Json<Value>)> {
+    if let Some((_, owner)) = claims.iter().find(|(partition, lease)| {
+        lease.expires_at > now
+            && ((**partition != key
+                && workpoint_target.is_some()
+                && lease.workpoint_target == workpoint_target)
+                || (**partition == key && lease.workpoint_target != workpoint_target))
+    }) {
+        return Err(conflict(
+            "workpoint target already leased or partition target changed",
+            Some(owner.writer_id.clone()),
+        ));
+    }
     if let Some(existing) = claims.get_mut(&key) {
         if existing.expires_at > now && existing.writer_id != writer_id {
             return Err(conflict(
@@ -961,6 +985,7 @@ fn acquire_writer_for_key(
     }
 
     let lease = WriterLease {
+        workpoint_target,
         writer_id,
         fencing_token,
         acquired_at: now,
@@ -997,6 +1022,33 @@ fn validate_writer_for_key(
         ));
     }
     Ok(lease.clone())
+}
+
+/// A supplied fence never falls back to ordinary unleased evidence writes.
+pub(super) fn check_evidence_writer(
+    claims: &std::collections::HashMap<String, WriterLease>,
+    target: Uuid,
+    headers: &HeaderMap,
+    now: DateTime<Utc>,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let owner = claims
+        .iter()
+        .find(|(_, lease)| lease.workpoint_target == Some(target) && lease.expires_at > now);
+    if let Some((partition, _)) = owner {
+        validate_writer_for_key(
+            claims,
+            partition,
+            &writer_id_from_headers(headers)?,
+            fencing_token_from_headers(headers)?,
+            now,
+        )?;
+    } else if headers.contains_key(WRITER_HEADER) || headers.contains_key(FENCING_HEADER) {
+        return Err(conflict(
+            "no live writer reservation for this Workpoint target",
+            None,
+        ));
+    }
+    Ok(())
 }
 
 fn validate_and_renew_writer_for_key(
@@ -1041,6 +1093,7 @@ async fn ensure_writer_claim_for_work_item(
     state: &Arc<AppState>,
     headers: &HeaderMap,
     work_item_id: &str,
+    workpoint_target: Uuid,
 ) -> Result<WriterLease, (StatusCode, Json<Value>)> {
     let writer_id = writer_id_from_headers(headers)?;
     if work_item_id.trim().is_empty() {
@@ -1055,7 +1108,14 @@ async fn ensure_writer_claim_for_work_item(
         .next_writer_fencing_token
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     let mut claims = state.writer_claims.write().await;
-    acquire_writer_for_key(&mut claims, key, writer_id, token, Utc::now())
+    acquire_target_writer(
+        &mut claims,
+        key,
+        writer_id,
+        token,
+        Utc::now(),
+        Some(workpoint_target),
+    )
 }
 
 async fn ensure_writer_claim(
@@ -3371,8 +3431,14 @@ async fn enable(
                 active != &scope.0 && !canonical_workpoint_exists_for_scope(&focusa, active)
             })
     };
-    let writer_lease =
-        ensure_writer_claim_for_work_item(&scope, &state, &headers, &parent_work_item_id).await?;
+    let writer_lease = ensure_writer_claim_for_work_item(
+        &scope,
+        &state,
+        &headers,
+        &parent_work_item_id,
+        workpoint_id,
+    )
+    .await?;
     send_work_loop_action(&state, "work_loop_dispatch", action).await?;
 
     {
@@ -5363,6 +5429,79 @@ mod tests {
     }
 
     #[test]
+    fn target_reservation_rejects_cross_partition_alias_without_changing_owner() {
+        let now = Utc::now();
+        let target = Uuid::now_v7();
+        let other = Uuid::now_v7();
+        let mut claims = std::collections::HashMap::new();
+        let acquire = |claims: &mut _, key: &str, token, at, resource| {
+            acquire_target_writer(claims, key.into(), key.into(), token, at, Some(resource))
+        };
+        let first = acquire(&mut claims, "a", 1, now, target).unwrap();
+        assert_eq!(
+            acquire(&mut claims, "b", 2, now, target).unwrap_err().0,
+            StatusCode::CONFLICT
+        );
+        acquire(&mut claims, "b", 3, now, other).unwrap();
+        assert_eq!(claims["a"].expires_at, first.expires_at);
+        let mut headers = HeaderMap::new();
+        headers.insert(WRITER_HEADER, "a".parse().unwrap());
+        headers.insert(FENCING_HEADER, "1".parse().unwrap());
+        assert!(check_evidence_writer(&claims, target, &headers, now).is_ok());
+        assert_eq!(
+            check_evidence_writer(&claims, other, &headers, now)
+                .unwrap_err()
+                .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            check_evidence_writer(&claims, target, &headers, first.expires_at)
+                .unwrap_err()
+                .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            acquire(&mut claims, "a", 4, now, other).unwrap_err().0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            acquire(&mut claims, "b", 5, first.expires_at, target)
+                .unwrap()
+                .fencing_token,
+            5
+        );
+    }
+
+    #[tokio::test]
+    async fn racing_partitions_cannot_both_reserve_one_workpoint() {
+        let claims = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
+        let start = Arc::new(tokio::sync::Barrier::new(2));
+        let target = Uuid::now_v7();
+        let race = |id| {
+            let claims = Arc::clone(&claims);
+            let start = Arc::clone(&start);
+            tokio::spawn(async move {
+                start.wait().await;
+                let mut guard = claims.write().await;
+                acquire_target_writer(
+                    &mut guard,
+                    format!("partition-{id}"),
+                    format!("writer-{id}"),
+                    id,
+                    Utc::now(),
+                    Some(target),
+                )
+                .map(|_| StatusCode::OK)
+                .unwrap_or_else(|(status, _)| status)
+            })
+        };
+        let (a, b) = tokio::join!(race(1), race(2));
+        let results = [a.unwrap(), b.unwrap()];
+        assert!(results.contains(&StatusCode::OK) && results.contains(&StatusCode::CONFLICT));
+        assert_eq!(claims.read().await.len(), 1);
+    }
+
+    #[test]
     fn expired_lease_takeover_fences_late_writer() {
         let acquired_at = Utc::now();
         let after_expiry = acquired_at + chrono::Duration::milliseconds(WRITER_LEASE_TTL_MS + 1);
@@ -5421,6 +5560,7 @@ mod tests {
         );
         let now = Utc::now();
         let lease = WriterLease {
+            workpoint_target: None,
             writer_id: "writer-one".to_string(),
             fencing_token: 42,
             acquired_at: now,
@@ -5446,6 +5586,7 @@ mod tests {
         let mut wl = focusa_core::types::WorkLoopState::default();
         let now = Utc::now();
         let lease = WriterLease {
+            workpoint_target: None,
             writer_id: "writer-one".to_string(),
             fencing_token: 42,
             acquired_at: now,

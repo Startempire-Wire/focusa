@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { beginCommissionPossession } from './commission-possession.js';
 import { currentAttachmentKey, focusaFetch, makeAttachmentKey, promoteCurrentSessionAttachment } from './state.js';
 
-type Ceremony = { signer: ReturnType<typeof beginCommissionPossession>; target: { attachment: ReturnType<typeof makeAttachmentKey>; working_subpath_id: string; workstream_id: string; workpoint_id: string; actor_id: string; grant_id: string; recovery?: { original_receipt: string; prior_grant_id: string } }; submitted: boolean; challenge?: string };
+type Ceremony = { signer: ReturnType<typeof beginCommissionPossession>; target: { attachment: ReturnType<typeof makeAttachmentKey>; working_subpath_id: string; workstream_id: string; workpoint_id: string; actor_id: string; grant_id: string; evidence_write_target?: string; recovery?: { original_receipt: string; prior_grant_id: string } }; submitted: boolean; challenge?: string };
 
 export function registerCommissionCommand(pi: ExtensionAPI) {
   const pending = new Map<string, Ceremony>(); // process-local only; no private key recovery on restart
@@ -32,7 +32,8 @@ export function registerCommissionCommand(pi: ExtensionAPI) {
         if (t.working_subpath_id !== 'primary') throw new Error('Only primary is supported');
         if (t.recovery !== undefined && (!t.recovery || typeof t.recovery.original_receipt !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(t.recovery.original_receipt) || typeof t.recovery.prior_grant_id !== 'string' || !t.recovery.prior_grant_id.trim() || t.recovery.prior_grant_id === t.grant_id)) throw new Error('Exact original receipt and distinct prior grant required');
         const attachment = makeAttachmentKey({projectRoot:t.project_root,continuityId:t.continuity_id,sessionId:session,instanceId:original.instance_id,attachmentId:original.attachment_id});
-        const target = { attachment, working_subpath_id:'primary', workstream_id:t.workstream_id, workpoint_id:t.workpoint_id, actor_id:t.actor_id, grant_id:t.grant_id, ...(t.recovery === undefined ? {} : { recovery: { original_receipt:t.recovery.original_receipt, prior_grant_id:t.recovery.prior_grant_id } }) };
+        if (t.evidence_write_target !== undefined && t.evidence_write_target !== t.workpoint_id) throw new Error('Evidence write target differs from assignment');
+        const target = { attachment, ...(t.evidence_write_target === undefined ? {} : { evidence_write_target:t.evidence_write_target }), working_subpath_id:'primary', workstream_id:t.workstream_id, workpoint_id:t.workpoint_id, actor_id:t.actor_id, grant_id:t.grant_id, ...(t.recovery === undefined ? {} : { recovery: { original_receipt:t.recovery.original_receipt, prior_grant_id:t.recovery.prior_grant_id } }) };
         const signer = beginCommissionPossession(ctx.sessionManager);
         pending.set(session,{target,signer,submitted:false});
         ctx.ui.notify(JSON.stringify({target,session_public_key:signer.publicKey}), 'info');

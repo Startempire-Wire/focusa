@@ -37,6 +37,12 @@ pub(super) fn issue_checked(
 ) -> Result<String> {
     target.attachment.validate()?;
     ensure!(
+        target
+            .evidence_write_target
+            .is_none_or(|id| id == target.workpoint_id),
+        "evidence write target differs from assignment"
+    );
+    ensure!(
         !target.grant_id.trim().is_empty() && !VerifyingKey::from_bytes(&key)?.is_weak(),
         "invalid grant or session key"
     );

@@ -46,10 +46,14 @@ fn commission_challenge_requires_distinct_grant_and_current_native_key() {
         actor_id: device.principal.principal_id.clone(),
         grant_id: "one".into(),
         recovery: None,
+        evidence_write_target: None,
     };
     let signer = SigningKey::from_bytes(&[7; 32]);
     let key = signer.verifying_key().to_bytes();
     assert!(issue(&db, &device, &target, key, 10).is_err());
+    target.evidence_write_target = Some(Uuid::now_v7());
+    assert!(issue(&db, &operator, &target, key, 10).is_err());
+    target.evidence_write_target = Some(target.workpoint_id);
     let nonce = issue(&db, &operator, &target, key, 10).unwrap();
     let sig = signer.sign(nonce.as_bytes()).to_bytes();
     let tx = db.transaction().unwrap();

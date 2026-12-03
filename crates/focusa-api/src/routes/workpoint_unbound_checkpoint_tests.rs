@@ -250,6 +250,7 @@ async fn unbound_saved_predecessor_does_not_block_fresh_prepare_checkpoint() {
             state.writer_claims.write().await.insert(
                 key,
                 crate::server::WriterLease {
+                    workpoint_target: None,
                     writer_id: "fixture-other-writer".into(),
                     fencing_token: 7,
                     acquired_at: now,
@@ -297,6 +298,7 @@ async fn unbound_saved_predecessor_does_not_block_fresh_prepare_checkpoint() {
                 state.writer_claims.write().await.insert(
                     key,
                     crate::server::WriterLease {
+                        workpoint_target: None,
                         writer_id: "fixture-racing-writer".into(),
                         fencing_token: 9,
                         acquired_at: now,

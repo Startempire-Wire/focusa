@@ -95,6 +95,12 @@ async fn approve(
 }
 fn digest(target: &CommissionTarget) -> Result<String, StatusCode> {
     use sha2::{Digest, Sha256};
+    if target
+        .evidence_write_target
+        .is_some_and(|id| id != target.workpoint_id)
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     Ok(hex::encode(Sha256::digest(
         serde_json::to_vec(target).map_err(|_| StatusCode::BAD_REQUEST)?,
     )))

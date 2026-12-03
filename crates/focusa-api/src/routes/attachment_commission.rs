@@ -21,6 +21,9 @@ pub(super) struct CommissionTarget {
     pub grant_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<RecoveryGeneration>,
+    /// Optional narrow resource for a subsequent, separately admitted evidence write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_write_target: Option<Uuid>,
 }
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -104,6 +107,7 @@ pub(super) fn persist_receipt(
                 && prior.workstream_id == target.workstream_id
                 && prior.working_subpath_id == target.working_subpath_id
                 && prior.workpoint_id == target.workpoint_id
+                && prior.evidence_write_target == target.evidence_write_target
                 && prior.actor_id == target.actor_id,
             "assignment or generation mismatch"
         );

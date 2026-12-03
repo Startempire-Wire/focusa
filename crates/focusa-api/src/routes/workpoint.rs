@@ -1816,7 +1816,7 @@ pub(crate) async fn materialize_workpoint_events(
     events: Vec<FocusaEvent>,
     correlation_id: &'static str,
 ) -> Result<focusa_core::types::FocusaState, (StatusCode, Json<Value>)> {
-    materialize_workpoint_transaction(scope, state, events, correlation_id, None, None).await
+    materialize_workpoint_transaction(scope, state, events, correlation_id, None, None, None).await
 }
 
 pub(crate) async fn materialize_remote_genesis_events(
@@ -1832,6 +1832,7 @@ pub(crate) async fn materialize_remote_genesis_events(
         "remote_genesis_commit",
         None,
         Some(fence),
+        None,
     )
     .await
 }
@@ -1843,15 +1844,24 @@ async fn materialize_workpoint_transaction(
     correlation_id: &'static str,
     expected_prepare_linkage: Option<(&Value, bool)>,
     remote_genesis: Option<focusa_core::remote_workspace::RemoteGenesisFence>,
+    evidence_writer: Option<(Uuid, &HeaderMap)>,
 ) -> Result<focusa_core::types::FocusaState, (StatusCode, Json<Value>)> {
     let guard = state.write_serial_lock.lock().await;
     // Keep the existing transaction owner and writer-key owner. Hold the read
     // guard through durable acknowledgement so a claim cannot race preparation.
-    let prepare_claims = if expected_prepare_linkage.is_some() {
+    let prepare_claims = if expected_prepare_linkage.is_some() || evidence_writer.is_some() {
         Some(state.writer_claims.read().await)
     } else {
         None
     };
+    if let Some((target, headers)) = evidence_writer {
+        super::work_loop::check_evidence_writer(
+            prepare_claims.as_deref().expect("evidence claim guard"),
+            target,
+            headers,
+            Utc::now(),
+        )?;
+    }
     if let Some((expected, verify_provider_task)) = expected_prepare_linkage {
         let workstream = scope.require_workstream_key().map_err(|error| (
             StatusCode::CONFLICT,
@@ -3044,6 +3054,7 @@ async fn checkpoint(
         first_prepare_linkage
             .as_ref()
             .map(|linkage| (linkage, req.prepare_from_current_intent)),
+        None,
         None,
     )
     .await?;
@@ -4441,7 +4452,7 @@ async fn link_evidence(
         )
     };
     require_north_star_mutation_admission(&admission, "workpoint_evidence_link")?;
-    let materialized_state = materialize_workpoint_events(
+    let materialized_state = materialize_workpoint_transaction(
         _scope.clone(),
         &state,
         vec![FocusaEvent::WorkpointEvidenceLinked {
@@ -4449,6 +4460,9 @@ async fn link_evidence(
             verification: verification.clone(),
         }],
         "workpoint_evidence_link",
+        None,
+        None,
+        Some((workpoint_id, &headers)),
     )
     .await?;
     let linked_record = materialized_state
