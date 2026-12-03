@@ -92,3 +92,16 @@ test('persisted startup hint is qualified by native session, root and continuity
   assert.equal(pick('current', pairs, { continuityId: 'stale' }), null);
   assert.equal(pick('current', pairs, { projectRoot: 'another-project' }), null);
 });
+
+test('#672 unassigned startup stops before project registry or commissioning', () => {
+  const effects = [];
+  const result = loadSourceSection('session.ts',
+    '    if (sessionProjectClassification === "new_session_new_project")',
+    '    const classifiedRoot =', {
+      sessionProjectClassification: 'new_session_new_project', pi: {},
+      ctx: { ui: { setStatus: () => effects.push('status') } },
+      queueUnboundProjectNag: () => effects.push('advisory'),
+    }, '"continued"');
+  assert.equal(result, undefined);
+  assert.deepEqual(effects, ['advisory', 'status']);
+});

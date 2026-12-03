@@ -1650,6 +1650,10 @@ export function registerSession(pi: ExtensionAPI) {
     getAttachmentRuntime().sessionProjectClassification = sessionProjectClassification;
     if (sessionProjectClassification === "new_session_new_project") {
       queueUnboundProjectNag(pi, ctx, "new_session_new_project");
+      // #672: no marker or native recovery anchor. Discovery and explicit
+      // commissioning remain available, but startup owns no assignment here.
+      ctx.ui.setStatus("focusa", "Focusa: no project attached");
+      return;
     }
     const classifiedRoot = selectedBindingRoot || normalizeProjectRoot(localBinding.projectRoot);
     getAttachmentRuntime().piSessionProjectRegistry[eventSessionId] = {
