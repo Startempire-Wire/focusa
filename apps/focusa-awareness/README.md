@@ -70,6 +70,16 @@ This aligns the plugin with `docs/current/AGENT_ADAPTER_CONTRACT.md`: UI copy ma
 
 ## Natural-stop integration (`before_agent_finalize`)
 
+Compatible release base: OpenClaw `2026.10.7` and `2026.11.3` hook
+contracts (`hooks-2026.10.7.json`, `hooks-2026.11.3.json`). Re-qualify
+before activating on any other host release.
+
+Scope is the exact trusted identity `agent:verious:main` (exact session-key
+match; a disagreeing agentId fails closed). Substring matching is banned:
+similarly named sessions never match. If the live host delivers a different
+main-session key, the handler fails closed to `continue`; confirm the
+delivered ctx during reload proof.
+
 The adapter also registers `before_agent_finalize`, a supported hook name in
 the installed OpenClaw 2026.10.7 and 2026.11.3 contracts
 (`hooks-2026.10.7.json`, `hooks-2026.11.3.json`). Verified runner semantics
@@ -115,10 +125,20 @@ Handler limits (fail open on any uncertainty):
   claims no completion. Anything ambiguous returns `continue`.
 
 Acceptance (`node build.mjs && node --test compat.test.mjs`): unfinished
-narration on the main session revises once with a stable idempotency key;
-ordinary completion, pending approval, explicit cancel, child-wait finals,
-subagent scope, errors, empty finals, idle chatter, and malformed input all
-continue. These isolated tests are not proof of a live host load.
+narration on the main session revises once with a stable per-run key;
+ordinary completion, pending approval, explicit cancel, true sole-dependency
+waits, yield phrasing, non-main lookalike sessions, subagent scope, errors,
+empty finals, idle chatter, and malformed input all continue. A finished
+child slice named alongside new pending work revises (portfolio check
+decides); completion words alone never trigger. These isolated tests are
+not proof of a live host load.
+
+Supported rollback (no host restart): redeploy the prior `dist/index.js`
+artifact for this plugin (the pre-change build on the PR base) through the
+native plugin reload, preserving concurrent config changes; then verify a
+real prompt preparation shows the previous behavior. If the reload itself
+misbehaves, remove the `before_agent_finalize` registration only and
+reload again — the `before_prompt_build` path is untouched.
 
 ## Degraded fallback
 

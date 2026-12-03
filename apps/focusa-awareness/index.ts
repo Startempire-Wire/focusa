@@ -271,14 +271,24 @@ function registerReads(api: OpenClawPluginApi, c: Required<FocusaAwarenessConfig
 //   task AND claims no completion. Anything ambiguous returns `continue`.
 // ---------------------------------------------------------------------------
 
-const NATURAL_STOP_SCOPE_RE = /verious:main/;
-const NATURAL_STOP_SUBAGENT_RE = /subagent/i;
+const NATURAL_STOP_SESSION_KEY = "agent:verious:main";
+const NATURAL_STOP_AGENT_ID = "verious";
+
+// Exact trusted identity: the main session key must equal agent:verious:main
+// exactly. Substring matching is banned: similarly named sessions such as
+// agent:verious:main-archive or agent:verious:main2 must NOT match. An
+// explicit agentId that disagrees also fails closed. An absent agentId is
+// accepted (the host does not guarantee it); reload proof must confirm the
+// delivered ctx for the live main session, or this fails closed forever.
+function isNaturalStopScope(ctx: Record<string, unknown>): boolean {
+  if (ctx.sessionKey !== NATURAL_STOP_SESSION_KEY) return false;
+  if (ctx.agentId !== undefined && ctx.agentId !== NATURAL_STOP_AGENT_ID) return false;
+  return true;
+}
 
 const NATURAL_STOP_HOLD_RE = /\b(paus(?:e|ed|ing)|on hold|stop(?:ped|ping)?|cancel(?:led|ling)?|hold on|not now|stand ?by|awaiting .* approval|waiting for .* approval|needs? approval|approval (needed|required)|rate[ -]?limit|quota|token limit|context limit|out of credit|insufficient|timed? ?out|\berror\b|failed|failure|couldn['’]t|unable to|blocked|exception|traceback)\b/i;
 
 const NATURAL_STOP_PENDING_RE = /\b(i still (need|have) to|i haven['’]t .*yet|i('ll| will) .*\b(next|tomorrow|later)\b|need to .*\b(still|next)\b|.*\bleft to do\b|remaining (work|tasks?|steps?|items?)|not yet (done|complete|finished|delivered)|pending tasks?|unfinished|pick (this|it) up (next|later|tomorrow))\b/i;
-
-const NATURAL_STOP_COMPLETED_RE = /\b(already )?(done|completed|finished|delivered|sent|launched|deployed|fixed|resolved|all set|ready for (you|review)|no further action)\b/i;
 
 // A wait stated as the SOLE dependency preserves the exact wait: continue.
 // A wait named alongside other pending work does NOT suppress the portfolio
@@ -306,12 +316,6 @@ const NATURAL_STOP_RETRY_INSTRUCTION = [
   "If no authorized work remains, finish normally.",
 ].join(" ");
 
-function naturalStopScopeText(ctx: Record<string, unknown>): string {
-  return [ctx.agentId, ctx.sessionKey, ctx.sessionId]
-    .filter((v): v is string => typeof v === "string")
-    .join(" ");
-}
-
 function naturalStopFinalText(event: Record<string, unknown>): string {
   const direct = typeof event.lastAssistantMessage === "string" ? event.lastAssistantMessage : "";
   if (direct.trim()) return direct;
@@ -328,11 +332,8 @@ function decideNaturalStop(
 ): { action: "continue" } | { action: "revise"; reason: string; retry: { instruction: string; maxAttempts: number; idempotencyKey: string } } {
   const cont = { action: "continue" } as const;
   try {
-    // Scope: main agent session only. Everything else (subagents, other
-    // agents, unknown shapes) continues untouched.
-    const scope = naturalStopScopeText(ctx);
-    if (!NATURAL_STOP_SCOPE_RE.test(scope)) return cont;
-    if (NATURAL_STOP_SUBAGENT_RE.test(scope)) return cont;
+    // Scope: exact main-session identity only. Everything else continues.
+    if (!isNaturalStopScope(ctx)) return cont;
 
     // Structured harness signals: mirror the runner's own skip conditions.
     if (event.willRetry || event.isError || event.incompleteTerminalAssistant) return cont;
@@ -344,7 +345,10 @@ function decideNaturalStop(
     if (NATURAL_STOP_HOLD_RE.test(finalText)) return cont;
     if (NATURAL_STOP_YIELD_RE.test(finalText)) return cont; // yield/pause phrasing: never override
     if (NATURAL_STOP_SOLE_WAIT_RE.test(finalText)) return cont; // true sole dependency: preserve exact wait
-    if (NATURAL_STOP_COMPLETED_RE.test(finalText)) return cont;
+    // Completion words never suppress on their own: "the first report is
+    // finished, I still need to X" treats the finished item as a child
+    // slice and routes the pending clause to the portfolio check. With no
+    // pending assertion at all, there is nothing to revise: continue.
     if (!NATURAL_STOP_PENDING_RE.test(finalText)) return cont;
 
     const runId = typeof event.runId === "string" ? event.runId

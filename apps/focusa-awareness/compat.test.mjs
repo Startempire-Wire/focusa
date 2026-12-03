@@ -300,6 +300,38 @@ test('subagent finals are out of scope and continue', (t) => {
   assert.deepEqual(result, { action: 'continue' });
 });
 
+test('similarly named non-main sessions are out of scope', (t) => {
+  const handler = finalizeHandler(t);
+  const trigger = {
+    runId: 'run-lookalike', sessionId: 'sess-lookalike',
+    lastAssistantMessage: 'I still need to verify the buyer contact before sending it next.',
+    hasAssistantVisibleText: true,
+  };
+  assert.deepEqual(handler(trigger, { agentId: 'verious', sessionKey: 'agent:verious:main-archive', sessionId: 'sess-lookalike' }), { action: 'continue' });
+  assert.deepEqual(handler(trigger, { agentId: 'verious', sessionKey: 'agent:verious:main2', sessionId: 'sess-lookalike' }), { action: 'continue' });
+  assert.deepEqual(handler(trigger, { agentId: 'someone-else', sessionKey: 'agent:verious:main', sessionId: 'sess-main' }), { action: 'continue' });
+});
+
+test('exact identity without agentId still revises (host does not guarantee it)', (t) => {
+  const handler = finalizeHandler(t);
+  const result = handler({
+    runId: 'run-noid', sessionId: 'sess-main',
+    lastAssistantMessage: 'I still need to verify the buyer contact before sending it next.',
+    hasAssistantVisibleText: true,
+  }, { sessionKey: 'agent:verious:main', sessionId: 'sess-main' });
+  assert.equal(result.action, 'revise');
+});
+
+test('finished child slice plus pending independent work revises', (t) => {
+  const handler = finalizeHandler(t);
+  const result = handler({
+    runId: 'run-first-report', sessionId: 'sess-main',
+    lastAssistantMessage: 'The first report is finished. I still need to verify the buyer contact next.',
+    hasAssistantVisibleText: true,
+  }, { ...MAIN });
+  assert.equal(result.action, 'revise');
+});
+
 test('error and empty finals continue', (t) => {
   const handler = finalizeHandler(t);
   assert.deepEqual(handler({ runId: 'e1', isError: true, lastAssistantMessage: 'I still need to try next.' }, { ...MAIN }), { action: 'continue' });
