@@ -20,4 +20,8 @@ test('same receiver reconciles a lost reply; fresh command instance cannot recov
   await assert.rejects(run('accept focusa:interactive-commission:v1:'+'a'.repeat(64)),/No verified active/);
   available=true;await assert.rejects(fresh()('readback'),/cannot be recovered/);assert.equal(adopted,0);
   await run('readback');assert.equal(adopted,1);assert.deepEqual(trace.map(p=>p.split('/').at(-1)),['accept','receipt','receipt']);
+  const restarted=fresh();
+  await restarted('begin '+JSON.stringify({project_root:process.cwd(),continuity_id:'continuity',workstream_id:'workstream',workpoint_id:'fixture',actor_id:'fixture',grant_id:'new-grant',working_subpath_id:'primary',recovery:{prior_grant_id:'grant',original_receipt:'bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee'}}));
+  await assert.rejects(restarted('accept focusa:interactive-commission:v1:'+'b'.repeat(64)),/Original attachment receipt mismatch/);
+  assert.equal(adopted,1);
 });
