@@ -79,8 +79,10 @@ in the installed host:
   normalizes results: `{action:"finalize"}`, `{action:"revise", retry?}`,
   anything else = `continue`. A single `result.retry` object is accepted.
 - A per-instruction budget keyed by `(runId, idempotencyKey)` with
-  `maxAttempts: 1` runs once; a repeated identical final then yields
-  `continue`. The host additionally caps revisions per turn.
+  `maxAttempts: 1` runs once. The plugin's key is fixed per run
+  (runId + sessionId only, never message content), so rephrasing the
+  final cannot reset the one-revision bound. The host additionally caps
+  revisions per turn.
 - The host skips the hook when the turn will retry, errored, has no visible
   assistant text, ran tool calls, or yielded. The handler double-guards these.
 
@@ -93,7 +95,14 @@ Handler limits (fail open on any uncertainty):
 - No logging on this path, so no message content or private life data can
   leak into logs.
 - Hold signals (pause/stop/cancel, approval waits, errors, resource limits)
-  and explicit waits on a child slice or person always return `continue`.
+  always return `continue`, as does yield/pause phrasing. An actual
+  sessions_yield (end_turn) bypasses this hook by host design and is not
+  claimed as covered. A wait stated as the SOLE dependency
+  ("can't proceed until …", "will resume when …") preserves the exact
+  wait. A wait named alongside other pending work does not suppress the
+  portfolio check: the revision instruction directs the agent to ground in
+  the trusted turn context (transcript, tool results, prior steps), never
+  to infer permission from the final answer's wording.
   A finished child slice or a wait on one slice is not a portfolio-wide
   blocker: the revision instruction tells the agent to consult existing
   life/business portfolio evidence and owner priorities, rank changed needs,

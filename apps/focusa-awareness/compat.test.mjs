@@ -241,14 +241,53 @@ test('explicit cancel continues', (t) => {
   assert.deepEqual(result, { action: 'continue' });
 });
 
-test('child wait is preserved exactly, not revised', (t) => {
+test('true sole dependency preserves the exact wait', (t) => {
   const handler = finalizeHandler(t);
   const result = handler({
     runId: 'run-wait', sessionId: 'sess-main',
-    lastAssistantMessage: 'The research slice is finished and I still need to write the summary next, but I am waiting on the vendor reply before I resume.',
+    lastAssistantMessage: 'The research slice is finished. I can\'t proceed until the vendor replies, so I will resume when it arrives.',
     hasAssistantVisibleText: true,
   }, { ...MAIN });
   assert.deepEqual(result, { action: 'continue' });
+});
+
+test('child wait plus other pending work still gets the portfolio check', (t) => {
+  const handler = finalizeHandler(t);
+  const result = handler({
+    runId: 'run-mixed', sessionId: 'sess-main',
+    lastAssistantMessage: 'Waiting on the vendor reply, but I still need to verify the buyer contact next.',
+    hasAssistantVisibleText: true,
+  }, { ...MAIN });
+  assert.equal(result.action, 'revise');
+  assert.match(result.retry.instruction, /trusted turn context/);
+  assert.match(result.retry.instruction, /do not infer permission/i);
+});
+
+test('retry key is fixed per run, so rephrasing cannot reset the budget', (t) => {
+  const handler = finalizeHandler(t);
+  const first = handler({
+    runId: 'run-rephrase', sessionId: 'sess-main',
+    lastAssistantMessage: 'I still need to verify the buyer contact before sending it next.',
+    hasAssistantVisibleText: true,
+  }, { ...MAIN });
+  const second = handler({
+    runId: 'run-rephrase', sessionId: 'sess-main',
+    lastAssistantMessage: 'The contact check remains undone and I will do it tomorrow morning.',
+    hasAssistantVisibleText: true,
+  }, { ...MAIN });
+  assert.equal(first.action, 'revise');
+  assert.equal(second.action, 'revise');
+  assert.equal(second.retry.idempotencyKey, first.retry.idempotencyKey);
+  assert.doesNotMatch(second.retry.idempotencyKey, /contact|tomorrow/i);
+});
+
+test('yield and pause phrasing continues without override', (t) => {
+  const handler = finalizeHandler(t);
+  assert.deepEqual(handler({
+    runId: 'run-yield', sessionId: 'sess-main',
+    lastAssistantMessage: 'I still need to verify the contact next, but I am yielding to your input first.',
+    hasAssistantVisibleText: true,
+  }, { ...MAIN }), { action: 'continue' });
 });
 
 test('subagent finals are out of scope and continue', (t) => {

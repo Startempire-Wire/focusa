@@ -239,11 +239,24 @@ function registerReads(api: OpenClawPluginApi, c: Required<FocusaAwarenessConfig
 //   {action:"finalize"} | {action:"revise", retry?} | anything else = continue.
 // - A single `retry` object is accepted (readBeforeAgentFinalizeRetryCandidates
 //   accepts result.retry); hooks-Vp merge keeps retryCandidates bounded.
-// - Per-instruction budget: same (runId, idempotencyKey) with maxAttempts:1
-//   runs once; a repeated identical final then normalizes to continue.
+// - Per-instruction budget: the retry key is FIXED PER RUN
+//   (runId + sessionId only, never message content), with maxAttempts: 1.
+//   Any second dispatch in the same run normalizes to continue, even when
+//   the final is rephrased. One revision per run is the intended bound.
 // - Harness caps revisions at 3 per turn and skips the hook entirely when
 //   the turn will retry, errored, has no visible assistant text, ran tool
 //   calls, or yielded. This handler double-guards those states anyway.
+//
+// Dispatched hook event fields (verified in the installed host,
+// builtin-openclaw onBeforeTerminalDelivery): runId, sessionId,
+// sessionKey?, provider, model, cwd?, transcriptPath?, stopHookActive,
+// lastAssistantMessage, messages (via loader). The runner's own skip
+// states (willRetry/isError/empty visible text/tool calls/yield) live in
+// the caller's closure and already prevent dispatch; a sessions_yield
+// (end_turn) path bypasses this hook entirely by host design and is NOT
+// covered here. The handler re-checks those names defensively so a future
+// host that passes them through still fails safe, and treats an empty
+// final text as continue (the practical hasAssistantVisibleText check).
 //
 // Design limits (fail open on any uncertainty):
 // - Scoped to the main agent session only; every other session continues.
@@ -267,17 +280,23 @@ const NATURAL_STOP_PENDING_RE = /\b(i still (need|have) to|i haven['’]t .*yet|
 
 const NATURAL_STOP_COMPLETED_RE = /\b(already )?(done|completed|finished|delivered|sent|launched|deployed|fixed|resolved|all set|ready for (you|review)|no further action)\b/i;
 
-// A finished child slice, or a wait on one slice/person, is not a
-// portfolio-wide blocker. The agent's revision pass (which has full context)
-// decides whether an independent action exists; this hook must not turn an
-// explicit wait into a revision. Preserve the exact wait: continue.
-const NATURAL_STOP_WAIT_RE = /\b(waiting on|blocked on|pending .* from|awaiting .* from|will resume when|paused until)\b/i;
+// A wait stated as the SOLE dependency preserves the exact wait: continue.
+// A wait named alongside other pending work does NOT suppress the portfolio
+// check here; the revision pass (which sees the trusted transcript) decides
+// whether an independent authorized step exists. Yield/pause phrasing also
+// continues: an actual sessions_yield bypasses this hook by host design,
+// and explicit stops are never overridden.
+const NATURAL_STOP_SOLE_WAIT_RE = /\b(can[’']t|cannot|won[’']t be able to) .*\buntil\b|\bnothing (else|more)\b.*\buntil\b|\bwill resume when\b|\bblocked until\b|waiting on .*\bbefore i can\b/i;
+const NATURAL_STOP_YIELD_RE = /\b(yielding to|yielded .* to|pausing here|standing by for|handing back to you)\b/i;
 
 const NATURAL_STOP_RETRY_INSTRUCTION = [
   "Ground in the requester's intended outcome and the verified current conditions:",
   "the last answer narrates remaining authorized work without delivering it and no continuation was accepted.",
-  "Consult existing life/business portfolio evidence and owner priorities, rank the changed needs,",
+  "Consult existing life/business portfolio evidence and owner priorities in the trusted turn context",
+  "(transcript, tool results, prior steps), rank the changed needs,",
   "and take the single next independent authorized step if one is available.",
+  "Do not infer permission from the final answer's wording: act only on work the trusted",
+  "turn context shows as authorized and independent of any stated wait.",
   "A finished child slice or a wait on one slice is not a portfolio-wide blocker;",
   "if no independent authorized action exists, preserve the exact wait and finish.",
   "Maslow-style needs language is only a lens for ranking, never an authority for new work.",
@@ -323,7 +342,8 @@ function decideNaturalStop(
     if (!finalText.trim()) return cont;
     if (finalText.length > 8000) return cont; // too large to judge safely
     if (NATURAL_STOP_HOLD_RE.test(finalText)) return cont;
-    if (NATURAL_STOP_WAIT_RE.test(finalText)) return cont; // preserve exact wait
+    if (NATURAL_STOP_YIELD_RE.test(finalText)) return cont; // yield/pause phrasing: never override
+    if (NATURAL_STOP_SOLE_WAIT_RE.test(finalText)) return cont; // true sole dependency: preserve exact wait
     if (NATURAL_STOP_COMPLETED_RE.test(finalText)) return cont;
     if (!NATURAL_STOP_PENDING_RE.test(finalText)) return cont;
 
@@ -331,8 +351,11 @@ function decideNaturalStop(
       : typeof ctx.runId === "string" ? ctx.runId : "unknown-run";
     const sessionId = typeof event.sessionId === "string" ? event.sessionId
       : typeof ctx.sessionId === "string" ? ctx.sessionId : "";
-    const idempotencyKey = `natural-stop:${createHash("sha256")
-      .update(`${runId}::${sessionId}::${finalText.slice(0, 2000)}`)
+    // Fixed per run: content-independent, so rephrasing cannot reset the
+    // one-revision budget. Any second dispatch in this run normalizes to
+    // continue via the host's (runId, idempotencyKey) budget.
+    const idempotencyKey = `natural-stop:v1:${createHash("sha256")
+      .update(`${runId}::${sessionId}`)
       .digest("hex")}`;
     return {
       action: "revise",
