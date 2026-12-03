@@ -187,7 +187,16 @@ pub fn resolve_workstream_for_scope(
     project_root: &str,
     continuity_id: &str,
 ) -> Result<Option<WorkstreamRoot>> {
-    ensure_schema(conn)?;
+    // Recovery may inspect a legacy ledger through a read-only connection.
+    // Absence is distinct from a malformed table or a failed read.
+    let registered: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'workstream_roots')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !registered {
+        return Ok(None);
+    }
     let root = project_root.trim_end_matches('/');
     let mut statement = conn.prepare(
         "SELECT workstream_id, root_json FROM workstream_roots
@@ -305,6 +314,23 @@ mod tests {
             created_at: "2026-08-15T00:00:00Z".into(),
             updated_at: "2026-08-15T00:00:00Z".into(),
         }
+    }
+
+    #[test]
+    fn scope_lookup_never_initializes_a_legacy_ledger() {
+        let db = conn();
+        db.execute_batch("PRAGMA query_only = ON").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        assert!(
+            resolve_workstream_for_scope(&db, root, "fixture")
+                .unwrap()
+                .is_none()
+        );
+        let objects: u64 = db
+            .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(objects, 0);
     }
 
     #[test]
