@@ -41,7 +41,7 @@
       "guided_orientation_optional": true
     }
   },
-  "registry_digest": "sha256:2f7561f197cc34fb3a11914c8e75075751405d676466c1bc81b2b0c4c7c53d6c",
+  "registry_digest": "sha256:e347166665e6b50e33148da6c0dab5482f6c4ee134a21b7bdd8a583eff381504",
   "pi_tool_count": 157,
   "pi_tool_docs_count": 157,
   "pi_tool_registry_path": "docs/contracts/spec141/generated-capability-v2/pi-tools.json",
@@ -410,5 +410,5 @@
     "workset"
   ],
   "extended_card_path": "/v1/agent/card",
-  "card_digest": "sha256:c22758c036e690b9ec886049ffa61b5412e91c7b036e8dc5c5bbf2b080dff639"
+  "card_digest": "sha256:5a6f739ed586e275219c83d3213975aff3d0f7e741a6e81e651c2c2164fcd19f"
 }

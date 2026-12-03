@@ -1,6 +1,6 @@
 # Spec141 Focusa Agent Capability Reference
 
-Registry digest: `sha256:2f7561f197cc34fb3a11914c8e75075751405d676466c1bc81b2b0c4c7c53d6c`
+Registry digest: `sha256:e347166665e6b50e33148da6c0dab5482f6c4ee134a21b7bdd8a583eff381504`
 
 This file is generated. Use the descriptor registry for source schemas and machine metadata; generation is not installed or cross-harness behavioral proof.
 Shared conditional journey: docs/agent/02-focusa-cohesive-project-flow.md. Discover only the capabilities needed by the verified current action; next-tool lists are not execution dependencies.

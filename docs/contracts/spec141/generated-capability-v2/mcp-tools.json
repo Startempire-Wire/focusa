@@ -1,6 +1,6 @@
 {
   "schema": "focusa.mcp_tool_projection.v2",
-  "registry_digest": "sha256:2f7561f197cc34fb3a11914c8e75075751405d676466c1bc81b2b0c4c7c53d6c",
+  "registry_digest": "sha256:e347166665e6b50e33148da6c0dab5482f6c4ee134a21b7bdd8a583eff381504",
   "tools": [
     {
       "name": "focusa.active.object.resolve",
