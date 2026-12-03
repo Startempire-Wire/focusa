@@ -1428,12 +1428,15 @@ export function registerSession(pi: ExtensionAPI) {
         entry.data
       ) {
         const recovered = loadPersistedRecoveryState(entry.data);
+        if (recovered?.sessionId !== eventSessionId) continue;
         persistedBindingRoot = persistedProjectRootFromState(recovered);
-        const recoveredDecisions = recovered?.projectBindingDecisions;
-        if (recoveredDecisions && typeof recoveredDecisions === "object") {
-          const latest = Object.values(recoveredDecisions).at(-1);
-          if (latest && typeof latest === "object")
-            persistedBindingDecision = latest as ProjectBindingDecisionV1;
+        // Persistence keys decisions by native session. Map insertion order
+        // says nothing about which session owned the decision on reload.
+        const candidate = recovered.projectBindingDecisions?.[eventSessionId];
+        if (candidate && typeof candidate === "object" &&
+            candidate.continuity_id === recovered.continuityId &&
+            persistedBindingRoot && normalizeProjectRoot(candidate.selected_project_root) === normalizeProjectRoot(persistedBindingRoot)) {
+          persistedBindingDecision = candidate as ProjectBindingDecisionV1;
         }
         if (persistedBindingRoot || persistedBindingDecision) break;
       }
@@ -1561,7 +1564,7 @@ export function registerSession(pi: ExtensionAPI) {
         e.data
       ) {
         const d = loadPersistedRecoveryState(e.data);
-        if (!d) continue;
+        if (!d || d.sessionId !== eventSessionId) continue;
         const candidateProjectRoot = persistedProjectRootFromState(d);
         const currentProjectRoot = selectedBindingRoot || normalizeProjectRoot(localBinding.projectRoot);
         const exactRootMatch =

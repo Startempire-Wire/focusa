@@ -65,3 +65,30 @@ for (const boundary of ['shutdown', 'replacement', 'current']) {
     });
   }
 }
+
+// Exercise only cache selection: this does not claim native attachment proof.
+test('persisted startup hint is qualified by native session, root and continuity, not insertion order', () => {
+  const own = { selected_project_root: 'fixture-project', continuity_id: 'current-assignment' };
+  const foreign = { ...own, continuity_id: 'other-assignment' };
+  const pick = (sessionId, pairs, override = {}) => {
+    const entries = [{ type: 'custom', customType: 'focusa-state', data: {
+      sessionId, continuityId: own.continuity_id, projectRoot: own.selected_project_root,
+      projectBindingDecisions: Object.fromEntries(pairs), ...override,
+    } }];
+    let selected = null;
+    loadSourceSection('session.ts', '    let persistedBindingRoot = "";',
+      '    const bindingResolutionStartedAt = Date.now();', {
+        entries, eventSessionId: 'current', loadPersistedRecoveryState: data => data,
+        persistedProjectRootFromState: data => data.projectRoot, normalizeProjectRoot: root => root,
+        setCurrentProjectBindingDecision: value => { selected = value; },
+      }, 'undefined');
+    return selected;
+  };
+  const pairs = [['current', own], ['other', foreign]];
+  assert.equal(pick('current', pairs), own);
+  assert.equal(pick('current', [...pairs].reverse()), own);
+  assert.equal(pick('other', pairs), null);
+  assert.equal(pick('current', [['other', own]]), null);
+  assert.equal(pick('current', pairs, { continuityId: 'stale' }), null);
+  assert.equal(pick('current', pairs, { projectRoot: 'another-project' }), null);
+});
