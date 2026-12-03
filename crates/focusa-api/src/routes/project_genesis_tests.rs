@@ -507,3 +507,38 @@ fn interrupted_publication_cannot_replay_a_foreign_receipt() {
     );
     assert_eq!(read_json(&packet_path(root)).unwrap(), Some(packet));
 }
+
+#[tokio::test]
+async fn same_legacy_id_in_a_sibling_is_not_a_committed_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let req = complete_request(root);
+    let packet = build_staged_packet(root, &req, None);
+    let scope = ScopeRef::project(
+        "synthetic-project",
+        root,
+        "Fixture",
+        "synthetic-fingerprint",
+    )
+    .unwrap();
+    let (_, mut foreign) = compile_genesis_records(root, &req, &packet, scope.clone());
+    foreign.continuity_id = Some("sibling".into());
+    foreign.status = WorkpointStatus::Active;
+    let id = foreign.workpoint_id;
+    let (state, _) = crate::routes::turn::tests::setup_state(None).await;
+    state.focusa.write().await.workpoint.records.push(foreign);
+    let (status, Json(error)) = commit_genesis_records(&state, root, &req, &packet, scope)
+        .await
+        .unwrap_err();
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["code"], "genesis_record_identity_conflict");
+    let stored = state.focusa.read().await;
+    assert!(
+        stored
+            .workpoint
+            .records
+            .iter()
+            .filter(|r| r.workpoint_id == id)
+            .all(|r| r.continuity_id.as_deref() == Some("sibling"))
+    );
+}

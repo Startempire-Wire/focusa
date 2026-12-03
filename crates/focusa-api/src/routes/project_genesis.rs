@@ -369,9 +369,35 @@ async fn commit_genesis_records(
     let workpoint_id = workpoint.workpoint_id;
     let (already_committed, previous_trajectory) = {
         let focusa = state.focusa.read().await;
-        let committed = focusa.workpoint.records.iter().any(|record| {
-            record.workpoint_id == workpoint_id && record.status == WorkpointStatus::Active
-        });
+        // Legacy identifiers did not distinguish sibling operations sharing a
+        // caller replay key. Never publish a receipt against a foreign record.
+        let mut matching = focusa
+            .workpoint
+            .records
+            .iter()
+            .filter(|record| record.workpoint_id == workpoint_id);
+        let existing = matching.next();
+        if matching.next().is_some()
+            || existing.is_some_and(|record| {
+                !record.canonical
+                    || record.project_root != workpoint.project_root
+                    || record.continuity_id != workpoint.continuity_id
+                    || record.idempotency_key != workpoint.idempotency_key
+            })
+            || focusa.trajectory.records.iter().any(|record| {
+                record.trajectory_id == trajectory_id
+                    && (!record.canonical
+                        || record.project_root != trajectory.project_root
+                        || record.continuity_id != trajectory.continuity_id)
+            })
+        {
+            return Err(reject(
+                StatusCode::CONFLICT,
+                "genesis_record_identity_conflict",
+                "stored Genesis identifier is ambiguous or belongs to another operation",
+            ));
+        }
+        let committed = existing.is_some_and(|record| record.status == WorkpointStatus::Active);
         let previous = focusa
             .trajectory
             .records
