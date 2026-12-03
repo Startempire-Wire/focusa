@@ -300,15 +300,19 @@ test('prepared goal marker recovery is exact, permitted through the normal route
 function toolFixture(onFetch = () => {}, response = reply(), adoptionAllowed = true, transportOk = true) {
   const r = runtime();
   const adopted = [];
+  const caller = { session_id: r.sessionFrameKey, workstream: { continuity_id: r.continuityId,
+    root_scope: { scope_kind: 'project', root_path: r.sessionCwd } } };
+  r.projectBindingDecisions = { [r.sessionFrameKey]: { state: 'BOUND', selected_project_root: r.sessionCwd,
+    selected_worktree_root: r.sessionCwd, continuity_id: r.continuityId, working_subpath_id: 'primary' } };
   let sent;
   const tool = loadRegisteredTool('focusa_workpoint_resume', {
     ...binding,
     getAttachmentRuntime: () => r,
-    resolveFocusaToolProjectRoot: async () => r.sessionCwd,
-    projectRootConfirmationGate: () => null,
+    currentAttachmentKey: () => caller,
+    normalizeProjectRoot: value => String(value || ''),
     isProjectRootAuthoritySafe: () => true,
-    ensureContinuityId: () => r.continuityId,
-    buildFocusaSessionIdentity: async () => ({}),
+    ensureContinuityId: () => assert.fail('resume must not initialize'),
+    buildFocusaSessionIdentity: async () => ({ working_subpath_id: 'primary' }),
     focusaFetchDetailed: async (_path, request) => {
       sent = JSON.parse(request.body);
       await onFetch(r);
@@ -336,6 +340,17 @@ test('registered manual resume stamps the evaluated ask before scope adoption', 
   assert.equal(result.details.action_authority_for_current_ask, true);
   assert.equal(f.adopted.length, 1);
   assert.equal(f.adopted[0].current_ask_binding, f.sent().current_ask);
+});
+
+test('saved-scope continuity cannot replace native assignment despite a different ask', async () => {
+  const f = toolFixture();
+  const before = structuredClone(f.r);
+  const denied = await f.tool.execute('fixture-call', { project_root: f.r.sessionCwd,
+    continuity_id: 'marked-other-assignment', current_ask: 'review another task' });
+  assert.equal(denied.details.action_authority_for_current_ask, false);
+  assert.equal(f.sent(), undefined);
+  assert.deepEqual(f.adopted, []);
+  assert.deepEqual(f.r, before);
 });
 
 test('registered manual resume never adopts a late reply over a newer ask', async () => {
