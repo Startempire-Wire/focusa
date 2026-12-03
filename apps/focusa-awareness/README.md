@@ -140,6 +140,19 @@ real prompt preparation shows the previous behavior. If the reload itself
 misbehaves, remove the `before_agent_finalize` registration only and
 reload again — the `before_prompt_build` path is untouched.
 
+## Known gap: explicit yield bypasses this hook
+
+Voluntarily yielding (end_turn) immediately after a parallel delegation —
+even when independent work is available — bypasses `before_agent_finalize`
+by host design: the runner's yield check runs before hook dispatch, so the
+handler never executes and no revision is possible on this path. This is a
+distinct path from a natural final, not a defect in the handler above, and
+narrowing the hook cannot cover it without suppressing legitimate waits.
+Covering the yield path needs its own mechanism (e.g. delegation-time
+guidance to keep one independent step inline instead of yielding with work
+remaining) and is out of scope for this change. No timer or wait
+suppression is added here.
+
 ## Degraded fallback
 
 If the daemon is unreachable, the plugin injects a degraded fallback card. The fallback includes configured `project_root` and `continuity_id` but must be treated as `cognition_degraded=true`; fetch a canonical Workpoint resume before risky continuation.
