@@ -320,8 +320,8 @@ mod tests {
     fn scope_lookup_never_initializes_a_legacy_ledger() {
         let db = conn();
         db.execute_batch("PRAGMA query_only = ON").unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_str().unwrap();
+        let dir = std::env::temp_dir().join("lookup-only-fixture");
+        let root = dir.to_str().unwrap();
         assert!(
             resolve_workstream_for_scope(&db, root, "fixture")
                 .unwrap()
