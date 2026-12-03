@@ -1528,7 +1528,9 @@ export function registerSession(pi: ExtensionAPI) {
         previousBindingDecision?.selected_worktree_root === selectedBindingCandidate?.active_worktree_root
         ? previousBindingDecision?.working_subpath_id : undefined,
       canonicalParentRoot: selectedBindingCandidate?.canonical_parent_root,
-      continuityId: selectedBindingRoot ? ensureContinuityId(selectedBindingRoot) : "unbound",
+      // Identity discovery is read-only. A project-root hit cannot create a
+      // continuity (in particular before an existing session is recovered).
+      continuityId: selectedBindingRoot ? getContinuityId() || "unbound" : "unbound",
       candidates: bindingCandidates,
       ambiguous: bindingAmbiguous,
       selectedRootSafe: !!selectedBindingRoot && isProjectRootAuthoritySafe(selectedBindingRoot),
