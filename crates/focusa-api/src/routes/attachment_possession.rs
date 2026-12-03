@@ -63,6 +63,32 @@ pub(super) fn revoke(db: &Connection, operator: &ApiRequestPrincipal, grant: &st
     Ok(())
 }
 
+pub(super) fn read_receipt(
+    db: &Connection,
+    actor: &ApiRequestPrincipal,
+    target: &CommissionTarget,
+    signature: &[u8],
+) -> Result<(uuid::Uuid, bool)> {
+    exact_actor(actor, target)?;
+    let (receipt, key, challenge, state): (String,Vec<u8>,String,String) = db.query_row("SELECT r.receipt_id,g.key,g.challenge,g.state FROM attachment_commission_v1 r JOIN attachment_possession_v1 g ON r.target_json=g.target WHERE g.grant_id=?1 AND g.target=?2 AND g.state IN ('spent','revoked')", params![target.grant_id,serde_json::to_string(target)?], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+    verify_signature(
+        key,
+        &format!("focusa:interactive-readback:v1:{challenge}"),
+        signature,
+    )?;
+    Ok((uuid::Uuid::parse_str(&receipt)?, state == "revoked"))
+}
+
+fn exact_actor(actor: &ApiRequestPrincipal, target: &CommissionTarget) -> Result<()> {
+    ensure!(
+        actor.source == ApiPrincipalSource::PairedDevice
+            && actor.principal.authenticated
+            && actor.principal.principal_id == target.actor_id,
+        "wrong receiver"
+    );
+    Ok(())
+}
+
 pub(super) fn consume(
     tx: &Transaction<'_>,
     actor: &ApiRequestPrincipal,
@@ -70,18 +96,18 @@ pub(super) fn consume(
     signature: &[u8],
     now: i64,
 ) -> Result<()> {
-    ensure!(
-        actor.source == ApiPrincipalSource::PairedDevice
-            && actor.principal.authenticated
-            && actor.principal.principal_id == target.actor_id,
-        "wrong receiver"
-    );
+    exact_actor(actor, target)?;
     let (key,challenge):(Vec<u8>,String)=tx.query_row("SELECT key,challenge FROM attachment_possession_v1 WHERE grant_id=?1 AND target=?2 AND expires>?3 AND state='pending'",params![target.grant_id,serde_json::to_string(target)?,now],|row|Ok((row.get(0)?,row.get(1)?)))?;
+    verify_signature(key, &challenge, signature)?;
+    ensure!(tx.execute("UPDATE attachment_possession_v1 SET state='spent' WHERE grant_id=?1 AND state='pending'",[&target.grant_id])? == 1,"challenge no longer pending");
+    Ok(())
+}
+
+fn verify_signature(key: Vec<u8>, challenge: &str, signature: &[u8]) -> Result<()> {
     let key: [u8; 32] = key
         .try_into()
         .map_err(|_| anyhow::anyhow!("invalid stored key"))?;
     VerifyingKey::from_bytes(&key)?
         .verify_strict(challenge.as_bytes(), &Signature::from_slice(signature)?)?;
-    ensure!(tx.execute("UPDATE attachment_possession_v1 SET state='spent' WHERE grant_id=?1 AND state='pending'",[&target.grant_id])? == 1,"challenge no longer pending");
     Ok(())
 }

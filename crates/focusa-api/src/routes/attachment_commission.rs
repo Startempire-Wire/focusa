@@ -66,6 +66,17 @@ pub(super) fn commission(
         "commissioning Workpoint is not exact and active"
     );
     verify_grant_and_conflicts(&tx, target, Utc::now())?;
+    let id = persist_receipt(&tx, target)?;
+    tx.commit()?;
+    Ok(id)
+}
+
+pub(super) fn persist_receipt(
+    tx: &Transaction<'_>,
+    target: &CommissionTarget,
+) -> anyhow::Result<Uuid> {
+    use anyhow::ensure;
+    let key = &target.attachment;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS attachment_commission_v1 (session_id TEXT PRIMARY KEY, attachment_id TEXT NOT NULL UNIQUE, receipt_id TEXT NOT NULL UNIQUE, target_json TEXT NOT NULL)")?;
     let body = serde_json::to_string(target)?;
     tx.execute("INSERT INTO attachment_commission_v1 VALUES (?1,?2,?3,?4) ON CONFLICT(session_id) DO NOTHING", params![key.session_id,key.attachment_id,Uuid::new_v4().to_string(),body])?;
@@ -78,7 +89,5 @@ pub(super) fn commission(
         saved == body,
         "native session already commissioned to another target"
     );
-    let id = Uuid::parse_str(&id)?;
-    tx.commit()?;
-    Ok(id)
+    Ok(Uuid::parse_str(&id)?)
 }

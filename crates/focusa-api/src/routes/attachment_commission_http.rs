@@ -96,9 +96,28 @@ async fn accept(
         json!({"attachment_receipt":receipt,"execution_admission":false}),
     ))
 }
+async fn receipt(
+    State(s): State<Arc<AppState>>,
+    h: HeaderMap,
+    Json(r): Json<Accept>,
+) -> Result<Json<Value>, StatusCode> {
+    let actor = request_principal(&h)
+        .await
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let sig = hex::decode(r.signature_hex).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let path = crate::routes::events_sqlite::focusa_db_path(&s.config.data_dir);
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let (id, revoked) = possession::read_receipt(&db, &actor, &r.target, &sig)
+        .map_err(|_| StatusCode::FORBIDDEN)?;
+    Ok(Json(
+        json!({"attachment_receipt":id,"grant_status":if revoked {"revoked"} else {"active"},"execution_admission":false,"writer_granted":false}),
+    ))
+}
 pub(super) fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/v1/attachments/commission/approve", post(approve))
         .route("/v1/attachments/commission/accept", post(accept))
         .route("/v1/attachments/commission/revoke", post(revoke))
+        .route("/v1/attachments/commission/receipt", post(receipt))
 }
