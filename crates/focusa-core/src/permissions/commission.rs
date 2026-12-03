@@ -121,7 +121,7 @@ pub fn redeem(
             && d.recipient == recipient,
         "delegation target mismatch or expired"
     );
-    let marker = format!("commission-spent:{}:{}", d.expires_at, uuid::Uuid::new_v4());
+    let marker = format!("commission-spent:{}:{}", d.expires_at, uuid::Uuid::now_v7());
     ensure!(
         tx.execute(
             "UPDATE device_tokens SET commission_once=?3 WHERE token=?1 AND commission_once=?2",

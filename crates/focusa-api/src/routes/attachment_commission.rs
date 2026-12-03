@@ -111,7 +111,7 @@ pub(super) fn persist_receipt(
         ensure!(tx.execute("UPDATE attachment_possession_v1 SET state='superseded' WHERE grant_id=?1 AND state='spent'",[&prior.grant_id])?==1,"prior grant not accepted or revoked");
         return Ok(expected.original_receipt);
     }
-    tx.execute("INSERT INTO attachment_commission_v1 VALUES (?1,?2,?3,?4) ON CONFLICT(session_id) DO NOTHING", params![key.session_id,key.attachment_id,Uuid::new_v4().to_string(),body])?;
+    tx.execute("INSERT INTO attachment_commission_v1 VALUES (?1,?2,?3,?4) ON CONFLICT(session_id) DO NOTHING", params![key.session_id,key.attachment_id,Uuid::now_v7().to_string(),body])?;
     let (id, saved): (String, String) = tx.query_row(
         "SELECT receipt_id,target_json FROM attachment_commission_v1 WHERE session_id=?1",
         [&key.session_id],

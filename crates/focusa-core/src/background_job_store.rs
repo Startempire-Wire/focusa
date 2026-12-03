@@ -428,7 +428,7 @@ mod tests {
     fn github_receipt_survives_reopen_and_rejects_conflicting_delivery() {
         use external_receipt::{Conclusion, GithubAttempt, record_github_terminal};
         let path =
-            std::env::temp_dir().join(format!("bg-external-{}.sqlite", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("bg-external-{}.sqlite", uuid::Uuid::now_v7()));
         let attempt = GithubAttempt {
             repository_id: 11,
             run_id: 22,

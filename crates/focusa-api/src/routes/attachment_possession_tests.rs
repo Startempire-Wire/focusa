@@ -41,7 +41,7 @@ fn commission_challenge_requires_distinct_grant_and_current_native_key() {
         )
         .unwrap(),
         workstream_id: "ws".into(),
-        workpoint_id: Uuid::new_v4(),
+        workpoint_id: Uuid::now_v7(),
         working_subpath_id: "primary".into(),
         actor_id: device.principal.principal_id.clone(),
         grant_id: "one".into(),
