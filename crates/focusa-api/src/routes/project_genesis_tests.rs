@@ -489,7 +489,7 @@ async fn contended_commit_cannot_publish_or_replace_a_legacy_marker() {
         .await
         .unwrap();
     assert_eq!(
-        serde_json::from_slice::<Value>(&bytes).unwrap()["code"],
+        serde_json::from_slice::<Value>(&bytes).unwrap()["failure_class"],
         "bootstrap_in_progress"
     );
     assert_eq!(fs::read(marker).unwrap(), marker_before);
