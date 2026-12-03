@@ -321,6 +321,17 @@ jobs:
             exit 1
           fi
           python3 scripts/api_contract_probe.py --base-url http://127.0.0.1:18787 --out /tmp/focusa_api_spec_audit.json
+      - name: Disposable native commissioning delegation (candidate daemon, locked SDK)
+        working-directory: apps/pi-extension
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          export FOCUSA_DISPOSABLE_COMMISSION=1 FOCUSA_E2E_DAEMON="$CARGO_TARGET_DIR/release/focusa-daemon"
+          export FOCUSA_NATIVE_PI_SDK_ROOT="$PWD/node_modules/@earendil-works/pi-coding-agent"
+          test -x "$FOCUSA_E2E_DAEMON"
+          node --test --test-reporter=tap tests/754-disposable-delegate.test.mjs | tee "$RUNNER_TEMP/commission-native.tap"
+          grep -Fx '# pass 1' "$RUNNER_TEMP/commission-native.tap"
+          grep -Fx '# skipped 0' "$RUNNER_TEMP/commission-native.tap"
       - name: Strict spec compliance gates
         env:
           FOCUSA_BASE_URL: http://127.0.0.1:18787

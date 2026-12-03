@@ -1,33 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { registerHooks } from 'node:module';
-import { existsSync, realpathSync } from 'node:fs';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import './helpers/native-source-loader.mjs';
+import { realpathSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
-const sourceRoot = fileURLToPath(new URL('../src/', import.meta.url));
 const sdkRoot = process.env.FOCUSA_NATIVE_PI_SDK_ROOT;
 let registeredNativeEntry;
 
-// Resolve the real source modules with native type erasure, never a SDK facade.
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (/^(typescript|esbuild|tsx|ts-node)(\/|$)/.test(specifier)) {
-      throw new Error('Compiler/transpiler packages are prohibited in this native SDK proof');
-    }
-    try {
-      return nextResolve(specifier, context);
-    } catch (error) {
-      if (specifier.endsWith('.js') && context.parentURL?.startsWith('file:')) {
-        const candidate = new URL(specifier.slice(0, -3) + '.ts', context.parentURL);
-        const path = fileURLToPath(candidate);
-        if (path.startsWith(sourceRoot) && existsSync(path)) {
-          return nextResolve(candidate.href, context);
-        }
-      }
-      throw error;
-    }
-  },
-});
 
 test('full Focusa entry registers through the actual native Pi SDK without compilation', {
   skip: !sdkRoot && 'Requires an explicitly selected existing Pi SDK; never installs one',
