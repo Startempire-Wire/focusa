@@ -20,6 +20,9 @@ use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
 
+#[path = "attachment_commission.rs"]
+mod commission;
+
 type AttachmentResult<T = Json<serde_json::Value>> =
     Result<T, (StatusCode, Json<serde_json::Value>)>;
 
