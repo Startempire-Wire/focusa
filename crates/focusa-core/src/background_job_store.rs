@@ -13,6 +13,9 @@ use crate::background_jobs::{
     process_identity_status,
 };
 
+#[path = "background_job_external_receipt.rs"]
+pub mod external_receipt;
+
 const NONTERMINAL_GRACE_SECONDS: i64 = 30;
 
 fn has_column(conn: &Connection, expected: &str) -> Result<bool> {
@@ -419,6 +422,49 @@ mod tests {
             completed_at: None,
             output_tail: String::new(),
         }
+    }
+
+    #[test]
+    fn github_receipt_survives_reopen_and_rejects_conflicting_delivery() {
+        use external_receipt::{Conclusion, GithubAttempt, record_github_terminal};
+        let path =
+            std::env::temp_dir().join(format!("bg-external-{}.sqlite", uuid::Uuid::new_v4()));
+        let attempt = GithubAttempt {
+            repository_id: 11,
+            run_id: 22,
+            run_attempt: 1,
+            head_sha: "a".repeat(40),
+        };
+        let mut observed = GithubAttempt {
+            run_attempt: 2,
+            head_sha: attempt.head_sha.clone(),
+            ..attempt
+        };
+        let target = attachment();
+        let save = |db: &Connection, source: &GithubAttempt, status, conclusion| {
+            record_github_terminal(
+                db,
+                "fixture-dispatch",
+                &target,
+                &attempt,
+                source,
+                status,
+                conclusion,
+            )
+        };
+        let db = Connection::open(&path).unwrap();
+        assert!(save(&db, &observed, "completed", Conclusion::Success).is_err());
+        observed.run_attempt = 1;
+        observed.head_sha = "b".repeat(40);
+        assert!(save(&db, &observed, "completed", Conclusion::Failure).is_err());
+        assert!(save(&db, &attempt, "in_progress", Conclusion::Success).is_err());
+        assert!(save(&db, &attempt, "completed", Conclusion::Cancelled).unwrap());
+        drop(db);
+        let db = Connection::open(&path).unwrap();
+        assert!(!save(&db, &attempt, "completed", Conclusion::Cancelled).unwrap());
+        assert!(save(&db, &attempt, "completed", Conclusion::Success).is_err());
+        drop(db);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -966,6 +966,40 @@ pub(crate) fn active_workpoint_for_scope<'a>(
     })
 }
 
+/// Read-only target qualification for explicit local commissioning. This does
+/// not adopt the saved record's session, or confer permission on a new one.
+#[allow(dead_code)] // Consumed by the forthcoming authenticated attachment operation.
+pub(super) fn commissioning_workpoint<'a>(
+    state: &'a focusa_core::types::FocusaState,
+    target: &focusa_core::workstream_root::WorkstreamRoot,
+    expected: uuid::Uuid,
+) -> Option<&'a WorkpointRecord> {
+    let root = target.root_scope.canonical_root.as_str();
+    let continuity = target.continuity.continuity_id.as_str();
+    let record = active_workpoint_for_scope(state, Some(root), Some(continuity))?;
+    let identity = record.session_identity.as_ref();
+    let unique = state
+        .workpoint
+        .records
+        .iter()
+        .filter(|other| {
+            other.workpoint_id == expected
+                || (other.canonical
+                    && other.status == WorkpointStatus::Active
+                    && other.project_root.as_deref() == Some(root)
+                    && other.continuity_id.as_deref() == Some(continuity))
+        })
+        .take(2)
+        .count()
+        == 1;
+    (record.workpoint_id == expected
+        && unique
+        && record_working_subpath_id(record) == "primary"
+        && session_identity_project_root(identity).is_none_or(|saved| saved == root)
+        && session_identity_continuity_id(identity).is_none_or(|saved| saved == continuity))
+    .then_some(record)
+}
+
 fn validate_lifecycle_transition_evidence(
     previous: Option<&WorkpointActionIntentRecord>,
     next: Option<&WorkpointActionIntentRecord>,
