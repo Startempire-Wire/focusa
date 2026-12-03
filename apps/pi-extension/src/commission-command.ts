@@ -1,0 +1,52 @@
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { isDeepStrictEqual } from 'node:util';
+import { beginCommissionPossession } from './commission-possession.js';
+import { currentAttachmentKey, focusaFetch, makeAttachmentKey, promoteCurrentSessionAttachment } from './state.js';
+
+type Ceremony = { signer: ReturnType<typeof beginCommissionPossession>; target: { attachment: ReturnType<typeof makeAttachmentKey>; working_subpath_id: string; workstream_id: string; workpoint_id: string; actor_id: string; grant_id: string }; submitted: boolean; challenge?: string };
+
+export function registerCommissionCommand(pi: ExtensionAPI) {
+  const pending = new Map<string, Ceremony>(); // process-local only; no private key recovery on restart
+  pi.registerCommand('focusa-commission', {
+    description: 'Fresh attachment only: begin <target JSON>, accept <operator challenge>, or readback (no writer grant)',
+    handler: async (args, ctx) => {
+      const session = ctx.sessionManager.getSessionId();
+      const original = currentAttachmentKey();
+      const unchanged = () => original && original.session_id === session && original.workstream.root_scope.scope_kind === 'host' && original.workstream.continuity_id === 'extension-bootstrap' && ctx.sessionManager.getSessionId() === session && isDeepStrictEqual(currentAttachmentKey(),original);
+      if (!unchanged() || !original) throw new Error('Fresh unassigned native session required; existing assignment preserved');
+      const [op, ...rest] = args.trim().split(/\s+/);
+      if (op === 'begin') {
+        if (pending.has(session)) throw new Error('Commissioning is already pending');
+        const t = JSON.parse(rest.join(' '));
+        for (const field of ['project_root','continuity_id','workstream_id','workpoint_id','actor_id','grant_id']) if (typeof t?.[field] !== 'string' || !t[field].trim()) throw new Error('Incomplete explicit target');
+        if (t.working_subpath_id !== 'primary') throw new Error('Only primary is supported');
+        const attachment = makeAttachmentKey({projectRoot:t.project_root,continuityId:t.continuity_id,sessionId:session,instanceId:original.instance_id,attachmentId:original.attachment_id});
+        const target = { attachment, working_subpath_id:'primary', workstream_id:t.workstream_id, workpoint_id:t.workpoint_id, actor_id:t.actor_id, grant_id:t.grant_id };
+        const signer = beginCommissionPossession(ctx.sessionManager);
+        pending.set(session,{target,signer,submitted:false});
+        ctx.ui.notify(JSON.stringify({target,session_public_key:signer.publicKey}), 'info');
+        return;
+      }
+      const p = pending.get(session);
+      if (!p) throw new Error('No current native possession key; prior key cannot be recovered');
+      if (op !== 'accept' && op !== 'readback') throw new Error('Expected accept or readback');
+      const send = (route:string, purpose:'accept'|'readback') => focusaFetch(`/attachments/commission/${route}`,{method:'POST',body:JSON.stringify({target:p.target,signature_hex:p.signer.proof(p.challenge!,purpose)})});
+      if (op === 'accept') {
+        if (p.submitted) throw new Error('Acceptance already attempted; use readback');
+        p.challenge = rest.join(' ');
+        p.signer.proof(p.challenge,'accept'); // reject malformed challenge before marking submitted
+        p.submitted = true;
+        await send('accept','accept'); // lost reply has the same recovery path
+      }
+      if (!p.submitted || !p.challenge || !unchanged()) throw new Error('No matching acceptance attempt');
+      const receipt = await send('receipt','readback');
+      if (!unchanged() || pending.get(session) !== p || !receipt || receipt.grant_status !== 'active' || receipt.writer_granted !== false || receipt.execution_admission !== false || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(receipt.attachment_receipt)) throw new Error('No verified active attachment receipt; assignment unchanged');
+      const w=p.target.attachment.workstream;
+      const input={projectRoot:w.root_scope.root_path,continuityId:w.continuity_id,sessionId:session};
+      if (!isDeepStrictEqual(makeAttachmentKey({...input,instanceId:original.instance_id,attachmentId:original.attachment_id}),p.target.attachment)) throw new Error('Target identity changed');
+      promoteCurrentSessionAttachment(input);
+      pending.delete(session);
+      ctx.ui.notify('Attachment verified and adopted; no writer or execution admission.', 'info');
+    },
+  });
+}

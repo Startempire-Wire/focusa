@@ -5,6 +5,7 @@
 //        §38.3 (health toggle)
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { registerCommissionCommand } from "./commission-command.js";
 import { Text } from "@earendil-works/pi-tui";
 import {
   captureResumeRequest, evaluateResumeRequest, readResumeWithPrimaryCompatibility, stampResumeRequest,
@@ -1372,6 +1373,7 @@ async function ensureProjectGenesis(
 }
 
 export function registerSession(pi: ExtensionAPI) {
+  registerCommissionCommand(pi);
   pi.registerEntryRenderer("focusa-bg-completion", (entry, { expanded }, theme) => {
     const data = (entry.data || {}) as any;
     if (data.schema !== PI_BACKGROUND_COMPLETION_ENTRY_SCHEMA || !data.attachment?.workstream?.root_scope) {
