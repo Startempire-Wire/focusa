@@ -68,6 +68,49 @@ The `/v1/awareness/card` response may include structured status fields and `deta
 
 This aligns the plugin with `docs/current/AGENT_ADAPTER_CONTRACT.md`: UI copy may be concise, but machine-readable scope/authority labels must remain inspectable.
 
+## Natural-stop integration (`before_agent_finalize`)
+
+The adapter also registers `before_agent_finalize`, a supported hook name in
+the installed OpenClaw 2026.10.7 and 2026.11.3 contracts
+(`hooks-2026.10.7.json`, `hooks-2026.11.3.json`). Verified runner semantics
+in the installed host:
+
+- `lifecycle-hook-helpers` `runAgentHarnessBeforeAgentFinalizeHook`
+  normalizes results: `{action:"finalize"}`, `{action:"revise", retry?}`,
+  anything else = `continue`. A single `result.retry` object is accepted.
+- A per-instruction budget keyed by `(runId, idempotencyKey)` with
+  `maxAttempts: 1` runs once; a repeated identical final then yields
+  `continue`. The host additionally caps revisions per turn.
+- The host skips the hook when the turn will retry, errored, has no visible
+  assistant text, ran tool calls, or yielded. The handler double-guards these.
+
+Handler limits (fail open on any uncertainty):
+
+- Main agent session only (`verious:main`, never `subagent`); all other
+  sessions return `{action:"continue"}` untouched.
+- Synchronous inspection of the finalize event only. No fetch, no timer, no
+  deferred or background effect; the returned decision is the only effect.
+- No logging on this path, so no message content or private life data can
+  leak into logs.
+- Hold signals (pause/stop/cancel, approval waits, errors, resource limits)
+  and explicit waits on a child slice or person always return `continue`.
+  A finished child slice or a wait on one slice is not a portfolio-wide
+  blocker: the revision instruction tells the agent to consult existing
+  life/business portfolio evidence and owner priorities, rank changed needs,
+  and take the single next independent authorized step if one exists —
+  otherwise preserve the exact wait. Needs language (Maslow-style) is only
+  a ranking lens, never authority for new work.
+- The pending-work detector is a text heuristic over the final answer
+  itself and cannot verify authorization from inside the hook, so it fires
+  only when the final text explicitly narrates its own unfinished task and
+  claims no completion. Anything ambiguous returns `continue`.
+
+Acceptance (`node build.mjs && node --test compat.test.mjs`): unfinished
+narration on the main session revises once with a stable idempotency key;
+ordinary completion, pending approval, explicit cancel, child-wait finals,
+subagent scope, errors, empty finals, idle chatter, and malformed input all
+continue. These isolated tests are not proof of a live host load.
+
 ## Degraded fallback
 
 If the daemon is unreachable, the plugin injects a degraded fallback card. The fallback includes configured `project_root` and `continuity_id` but must be treated as `cognition_degraded=true`; fetch a canonical Workpoint resume before risky continuation.

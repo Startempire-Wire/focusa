@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 interface OpenClawPluginApi {
   registerTool?(tool: {
     name: string;
@@ -20,6 +22,18 @@ interface OpenClawPluginApi {
       event: unknown,
       ctx: { sessionKey?: string },
     ) => Promise<{ prependContext: string }>,
+  ): void;
+  on(
+    event: "before_agent_finalize",
+    handler: (
+      event: unknown,
+      ctx: Record<string, unknown>,
+    ) => { action: "continue" } | { action: "finalize"; reason?: string } | {
+      action: "revise";
+      reason?: string;
+      retry?: { instruction?: string; maxAttempts?: number; idempotencyKey?: string };
+      retryCandidates?: Array<{ instruction?: string; maxAttempts?: number; idempotencyKey?: string }>;
+    },
   ): void;
 }
 
@@ -215,6 +229,121 @@ function registerReads(api: OpenClawPluginApi, c: Required<FocusaAwarenessConfig
   });
 }
 
+// ---------------------------------------------------------------------------
+// Natural-stop integration (before_agent_finalize).
+//
+// Verified harness contract (installed OpenClaw, not a guessed schema):
+// - Hook name is registered in hook-types (2026.10.7 + 2026.11.3 fixtures).
+// - Runner: lifecycle-hook-helpers runAgentHarnessBeforeAgentFinalizeHook
+//   normalizes handler results via normalizeBeforeAgentFinalizeResult:
+//   {action:"finalize"} | {action:"revise", retry?} | anything else = continue.
+// - A single `retry` object is accepted (readBeforeAgentFinalizeRetryCandidates
+//   accepts result.retry); hooks-Vp merge keeps retryCandidates bounded.
+// - Per-instruction budget: same (runId, idempotencyKey) with maxAttempts:1
+//   runs once; a repeated identical final then normalizes to continue.
+// - Harness caps revisions at 3 per turn and skips the hook entirely when
+//   the turn will retry, errored, has no visible assistant text, ran tool
+//   calls, or yielded. This handler double-guards those states anyway.
+//
+// Design limits (fail open on any uncertainty):
+// - Scoped to the main agent session only; every other session continues.
+// - Pure synchronous inspection of the finalize event. No fetch, no timer,
+//   no deferred/background effect; the only effect is the returned decision.
+// - Never logs message content (no logger calls on this path at all).
+// - Hold signals (pause/stop/cancel/approval/error/resource) always win:
+//   over-matching them fails safe toward `continue`, never toward `revise`.
+// - The pending-work detector is a text heuristic over the final answer
+//   itself. It cannot verify authorization from inside this hook, so it
+//   only fires when the final text explicitly narrates its own unfinished
+//   task AND claims no completion. Anything ambiguous returns `continue`.
+// ---------------------------------------------------------------------------
+
+const NATURAL_STOP_SCOPE_RE = /verious:main/;
+const NATURAL_STOP_SUBAGENT_RE = /subagent/i;
+
+const NATURAL_STOP_HOLD_RE = /\b(paus(?:e|ed|ing)|on hold|stop(?:ped|ping)?|cancel(?:led|ling)?|hold on|not now|stand ?by|awaiting .* approval|waiting for .* approval|needs? approval|approval (needed|required)|rate[ -]?limit|quota|token limit|context limit|out of credit|insufficient|timed? ?out|\berror\b|failed|failure|couldn['’]t|unable to|blocked|exception|traceback)\b/i;
+
+const NATURAL_STOP_PENDING_RE = /\b(i still (need|have) to|i haven['’]t .*yet|i('ll| will) .*\b(next|tomorrow|later)\b|need to .*\b(still|next)\b|.*\bleft to do\b|remaining (work|tasks?|steps?|items?)|not yet (done|complete|finished|delivered)|pending tasks?|unfinished|pick (this|it) up (next|later|tomorrow))\b/i;
+
+const NATURAL_STOP_COMPLETED_RE = /\b(already )?(done|completed|finished|delivered|sent|launched|deployed|fixed|resolved|all set|ready for (you|review)|no further action)\b/i;
+
+// A finished child slice, or a wait on one slice/person, is not a
+// portfolio-wide blocker. The agent's revision pass (which has full context)
+// decides whether an independent action exists; this hook must not turn an
+// explicit wait into a revision. Preserve the exact wait: continue.
+const NATURAL_STOP_WAIT_RE = /\b(waiting on|blocked on|pending .* from|awaiting .* from|will resume when|paused until)\b/i;
+
+const NATURAL_STOP_RETRY_INSTRUCTION = [
+  "Ground in the requester's intended outcome and the verified current conditions:",
+  "the last answer narrates remaining authorized work without delivering it and no continuation was accepted.",
+  "Consult existing life/business portfolio evidence and owner priorities, rank the changed needs,",
+  "and take the single next independent authorized step if one is available.",
+  "A finished child slice or a wait on one slice is not a portfolio-wide blocker;",
+  "if no independent authorized action exists, preserve the exact wait and finish.",
+  "Maslow-style needs language is only a lens for ranking, never an authority for new work.",
+  "Do not repeat completed work, rerun tools this request does not require, start new timers,",
+  "log message content or any private life data,",
+  "or override an explicit pause, stop, pending approval, error, or resource limit.",
+  "If no authorized work remains, finish normally.",
+].join(" ");
+
+function naturalStopScopeText(ctx: Record<string, unknown>): string {
+  return [ctx.agentId, ctx.sessionKey, ctx.sessionId]
+    .filter((v): v is string => typeof v === "string")
+    .join(" ");
+}
+
+function naturalStopFinalText(event: Record<string, unknown>): string {
+  const direct = typeof event.lastAssistantMessage === "string" ? event.lastAssistantMessage : "";
+  if (direct.trim()) return direct;
+  if (Array.isArray(event.assistantTexts)) {
+    const joined = event.assistantTexts.filter((t): t is string => typeof t === "string").join("\n\n");
+    if (joined.trim()) return joined;
+  }
+  return "";
+}
+
+function decideNaturalStop(
+  event: Record<string, unknown>,
+  ctx: Record<string, unknown>,
+): { action: "continue" } | { action: "revise"; reason: string; retry: { instruction: string; maxAttempts: number; idempotencyKey: string } } {
+  const cont = { action: "continue" } as const;
+  try {
+    // Scope: main agent session only. Everything else (subagents, other
+    // agents, unknown shapes) continues untouched.
+    const scope = naturalStopScopeText(ctx);
+    if (!NATURAL_STOP_SCOPE_RE.test(scope)) return cont;
+    if (NATURAL_STOP_SUBAGENT_RE.test(scope)) return cont;
+
+    // Structured harness signals: mirror the runner's own skip conditions.
+    if (event.willRetry || event.isError || event.incompleteTerminalAssistant) return cont;
+    if (event.hasAssistantVisibleText === false) return cont;
+
+    const finalText = naturalStopFinalText(event);
+    if (!finalText.trim()) return cont;
+    if (finalText.length > 8000) return cont; // too large to judge safely
+    if (NATURAL_STOP_HOLD_RE.test(finalText)) return cont;
+    if (NATURAL_STOP_WAIT_RE.test(finalText)) return cont; // preserve exact wait
+    if (NATURAL_STOP_COMPLETED_RE.test(finalText)) return cont;
+    if (!NATURAL_STOP_PENDING_RE.test(finalText)) return cont;
+
+    const runId = typeof event.runId === "string" ? event.runId
+      : typeof ctx.runId === "string" ? ctx.runId : "unknown-run";
+    const sessionId = typeof event.sessionId === "string" ? event.sessionId
+      : typeof ctx.sessionId === "string" ? ctx.sessionId : "";
+    const idempotencyKey = `natural-stop:${createHash("sha256")
+      .update(`${runId}::${sessionId}::${finalText.slice(0, 2000)}`)
+      .digest("hex")}`;
+    return {
+      action: "revise",
+      reason: "Final answer narrates pending authorized work with no accepted continuation; requesting one bounded completion pass.",
+      retry: { instruction: NATURAL_STOP_RETRY_INSTRUCTION, maxAttempts: 1, idempotencyKey },
+    };
+  } catch {
+    return cont; // fail open: any inspection failure must not block finishing
+  }
+}
+
 const focusaAwareness = {
   id: "focusa-awareness",
   name: "Focusa Awareness",
@@ -245,6 +374,15 @@ const focusaAwareness = {
     );
 
     api.logger.info("focusa-awareness: adapter registered");
+
+    // Natural-stop: one bounded revision for a main-session natural final
+    // that narrates unfinished authorized work with no accepted continuation.
+    // Synchronous, no I/O, no timers, no logging: the returned decision is
+    // the only effect. Any uncertainty returns {action:"continue"}.
+    api.on("before_agent_finalize", (event: unknown, ctx: Record<string, unknown>) => {
+      if (!event || typeof event !== "object" || !ctx || typeof ctx !== "object") return { action: "continue" };
+      return decideNaturalStop(event as Record<string, unknown>, ctx);
+    });
   },
 };
 
