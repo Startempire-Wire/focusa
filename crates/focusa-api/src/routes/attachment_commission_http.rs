@@ -20,6 +20,8 @@ struct Approve {
     target: CommissionTarget,
     session_public_key: [u8; 32],
     confirm: bool,
+    #[serde(default)]
+    delegated_only: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -81,6 +83,9 @@ async fn approve(
             tx.commit().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
             challenge
         } else {
+            if r.delegated_only {
+                return Err(StatusCode::FORBIDDEN);
+            }
             possession::issue(&conn, &actor, &r.target, r.session_public_key, now)
                 .map_err(|_| StatusCode::FORBIDDEN)?
         };

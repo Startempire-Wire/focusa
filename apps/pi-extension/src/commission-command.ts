@@ -8,13 +8,23 @@ type Ceremony = { signer: ReturnType<typeof beginCommissionPossession>; target: 
 export function registerCommissionCommand(pi: ExtensionAPI) {
   const pending = new Map<string, Ceremony>(); // process-local only; no private key recovery on restart
   pi.registerCommand('focusa-commission', {
-    description: 'Fresh attachment only: begin <target JSON>, accept <operator challenge>, or readback (no writer grant)',
+    description: 'Attachment only: begin <target JSON>, approve <receiver request JSON> with an existing exact delegation, accept <challenge>, or readback (no writer grant)',
     handler: async (args, ctx) => {
       const session = ctx.sessionManager.getSessionId();
       const original = currentAttachmentKey();
       const unchanged = () => original && original.session_id === session && original.workstream.root_scope.scope_kind === 'host' && original.workstream.continuity_id === 'extension-bootstrap' && ctx.sessionManager.getSessionId() === session && isDeepStrictEqual(currentAttachmentKey(),original);
-      if (!unchanged() || !original) throw new Error('Fresh unassigned native session required; existing assignment preserved');
       const [op, ...rest] = args.trim().split(/\s+/);
+      if (op === 'approve') {
+        // Delegate uses its own transport and never adopts the recipient's key.
+        // Reject the administrative fallback: this command cannot mint a grant.
+        if (!original || original.session_id !== session) throw new Error('Current delegate session required');
+        const {target,session_public_key}=JSON.parse(rest.join(' '));
+        const reply=await focusaFetch('/attachments/commission/approve',{method:'POST',headers:{'x-focusa-permissions':'attachments:write'},body:JSON.stringify({target,session_public_key,confirm:true,delegated_only:true})});
+        if (ctx.sessionManager.getSessionId()!==session || !isDeepStrictEqual(currentAttachmentKey(),original) || reply?.execution_admission!==false || !/^focusa:interactive-commission:v1:[a-f0-9]{64}$/.test(reply?.challenge ?? '')) throw new Error('No verified delegated challenge; do not retry without reconciliation');
+        ctx.ui.notify(reply.challenge,'info');
+        return;
+      }
+      if (!unchanged() || !original) throw new Error('Fresh unassigned native session required; existing assignment preserved');
       if (op === 'begin') {
         if (pending.has(session)) throw new Error('Commissioning is already pending');
         const t = JSON.parse(rest.join(' '));
@@ -31,7 +41,7 @@ export function registerCommissionCommand(pi: ExtensionAPI) {
       const p = pending.get(session);
       if (!p) throw new Error('No current native possession key; prior key cannot be recovered');
       if (op !== 'accept' && op !== 'readback') throw new Error('Expected accept or readback');
-      const send = (route:string, purpose:'accept'|'readback') => focusaFetch(`/attachments/commission/${route}`,{method:'POST',body:JSON.stringify({target:p.target,signature_hex:p.signer.proof(p.challenge!,purpose)})});
+      const send = (route:string, purpose:'accept'|'readback') => focusaFetch(`/attachments/commission/${route}`,{method:'POST',headers:{'x-focusa-permissions':'attachments:write'},body:JSON.stringify({target:p.target,signature_hex:p.signer.proof(p.challenge!,purpose)})});
       if (op === 'accept') {
         if (p.submitted) throw new Error('Acceptance already attempted; use readback');
         p.challenge = rest.join(' ');
