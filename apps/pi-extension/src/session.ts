@@ -1556,6 +1556,7 @@ export function registerSession(pi: ExtensionAPI) {
       getAttachmentRuntime().sessionCwd = selectedBindingRoot;
     }
     let persistedStateFound = false;
+    let continuityRestored = false;
     let persistedProjectRoot = "";
     let projectMismatchDetected = bindingAmbiguous;
     for (let i = entries.length - 1; i >= 0; i--) {
@@ -1578,6 +1579,11 @@ export function registerSession(pi: ExtensionAPI) {
         persistedStateFound = !bindingAmbiguous;
         persistedProjectRoot = candidateProjectRoot || currentProjectRoot;
         if (bindingAmbiguous) continue;
+        const attached = currentAttachmentKey();
+        if (!attached || attached.session_id !== eventSessionId ||
+            attached.workstream.root_scope.scope_kind !== "project" ||
+            normalizeProjectRoot(attached.workstream.root_scope.root_path) !== currentProjectRoot ||
+            attached.workstream.continuity_id !== d.continuityId) break;
         // §33.5 + §33.7: restore resumable session metadata and safe local shadow,
         // but do not blindly reuse stale frame identity outside WBM mode.
         getAttachmentRuntime().localDecisions = d.decisions || [];
@@ -1614,9 +1620,14 @@ export function registerSession(pi: ExtensionAPI) {
           getAttachmentRuntime().pendingLifecycleAdvisories = d.pendingLifecycleAdvisories;
         if (d.sessionProjectClassification)
           getAttachmentRuntime().sessionProjectClassification = d.sessionProjectClassification;
-        if (d.piSessionProjectRegistry)
-          getAttachmentRuntime().piSessionProjectRegistry = d.piSessionProjectRegistry;
-        adoptPersistedContinuityForSession(
+        // A persisted registry may contain other panes. Restore only this
+        // pane's entry, without replacing any other live registration.
+        const savedRegistration = d.piSessionProjectRegistry?.[eventSessionId];
+        if (savedRegistration && savedRegistration.continuity_id === d.continuityId &&
+            normalizeProjectRoot(savedRegistration.project_root) === currentProjectRoot) {
+          getAttachmentRuntime().piSessionProjectRegistry[eventSessionId] = savedRegistration;
+        }
+        continuityRestored = adoptPersistedContinuityForSession(
           d,
           eventSessionId,
           selectedBindingRoot || localBinding.projectRoot
@@ -1655,10 +1666,24 @@ export function registerSession(pi: ExtensionAPI) {
       ctx.ui.setStatus("focusa", "Focusa: no project attached");
       return;
     }
+    // An unsuccessful restoration is not a request for a new assignment.
+    // In particular, a matching cache header or project marker is not a
+    // substitute for the native origin of the saved work.
+    const restoring = persistedStateFound || sessionStartReason === "reload" ||
+      sessionStartReason === "resume" || sessionStartReason === "fork";
+    const existingAttachment = currentAttachmentKey();
+    const ownsRecoveredAssignment = existingAttachment?.session_id === eventSessionId &&
+      existingAttachment.workstream.root_scope.scope_kind === "project" &&
+      normalizeProjectRoot(existingAttachment.workstream.root_scope.root_path) === selectedBindingRoot &&
+      existingAttachment.workstream.continuity_id === getAttachmentRuntime().continuityId;
+    if (projectMismatchDetected || (restoring && (!continuityRestored || !ownsRecoveredAssignment))) {
+      ctx.ui.setStatus("focusa", "Focusa: attachment unverified; conversation remains available");
+      return;
+    }
     const classifiedRoot = selectedBindingRoot || normalizeProjectRoot(localBinding.projectRoot);
     getAttachmentRuntime().piSessionProjectRegistry[eventSessionId] = {
       project_root: classifiedRoot,
-      continuity_id: ensureContinuityId(classifiedRoot),
+      continuity_id: restoring ? getAttachmentRuntime().continuityId : ensureContinuityId(classifiedRoot),
       latest_workpoint_id: getActiveWorkpointPacket()?.workpoint_id,
       classification: sessionProjectClassification,
       last_seen_at: Date.now(),
@@ -1728,7 +1753,7 @@ export function registerSession(pi: ExtensionAPI) {
       queueProjectIdentityBootstrapTurn(pi, ctx, detectedProjectRoot, "session_start");
       return;
     }
-    ensureContinuityId(projectRoot);
+    if (!restoring) ensureContinuityId(projectRoot);
     const projectBindingDecisionV1 = await promptForProjectVerifyIfNeeded(
       pi,
       ctx,

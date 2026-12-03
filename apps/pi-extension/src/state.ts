@@ -3766,7 +3766,7 @@ export function adoptVerifiedContinuityForCurrentSession(
   return true;
 }
 
-export function adoptPersistedContinuityForSession(data: any, eventSessionId: string, cwd: string): void {
+export function adoptPersistedContinuityForSession(data: any, eventSessionId: string, cwd: string): boolean {
   const persistedSessionId = String(data?.sessionId || "").trim();
   const persistedContinuityId = String(data?.continuityId || "").trim();
   if (!persistedSessionId || persistedSessionId !== eventSessionId || !persistedContinuityId) {
@@ -3774,21 +3774,21 @@ export function adoptPersistedContinuityForSession(data: any, eventSessionId: st
     getAttachmentRuntime().activeFrameTitle = null;
     setActiveWorkpointPacket(null);
     setActiveWorkpointSummary("");
-    return;
+    return false;
   }
   const packet = data?.activeWorkpointPacket || null;
   // Adapter stamps are projection metadata, not proof of the record's origin.
-  const originSession = String(packet?.session_id || packet?.session_identity?.pi_session_id || packet?.session_identity?.session_frame_key || "").trim();
-  if (!originSession || originSession !== eventSessionId) {
+  const origins = [packet?.session_id, packet?.session_identity?.pi_session_id,
+    packet?.session_identity?.session_frame_key].filter(id => id != null && id !== "");
+  if (!origins.length || origins.some(id => id !== eventSessionId)) {
     // Discard only transient derived goal labels; canonical journals remain intact.
     getAttachmentRuntime().activeFrameGoal = null;
     getAttachmentRuntime().activeFrameTitle = null;
     setActiveWorkpointPacket(null);
     setActiveWorkpointSummary("");
     setLastTrajectoryClarity(null);
-    return;
+    return false;
   }
-  getAttachmentRuntime().continuityId = persistedContinuityId;
   const packetProjectRoot = normalizeProjectRoot(packet?.project_root);
   const packetContinuityId = String(packet?.continuity_id || "").trim();
   if (
@@ -3797,10 +3797,11 @@ export function adoptPersistedContinuityForSession(data: any, eventSessionId: st
     isProjectRootAuthoritySafe(packetProjectRoot) &&
     packetProjectRoot === normalizeProjectRoot(cwd) &&
     packetContinuityId === persistedContinuityId &&
-    packet.canonical !== false &&
+    packet.canonical === true &&
     packet.status !== "partial" &&
     packet.status !== "rejected_scope_mismatch"
   ) {
+    getAttachmentRuntime().continuityId = persistedContinuityId;
     setActiveWorkpointPacket(
       stampWorkpointPacketForCurrentPiSession(
         revokeWorkpointRequestAuthority(packet, "saved_request_authority_requires_fresh_validation")
@@ -3808,10 +3809,11 @@ export function adoptPersistedContinuityForSession(data: any, eventSessionId: st
     );
     setActiveWorkpointSummary(String(data?.activeWorkpointSummary || ""));
     getAttachmentRuntime().lastWorkpointUpdate = Date.now();
-  } else {
-    setActiveWorkpointPacket(null);
-    setActiveWorkpointSummary("");
+    return true;
   }
+  setActiveWorkpointPacket(null);
+  setActiveWorkpointSummary("");
+  return false;
 }
 
 // ── Build compact instructions with local shadow (§33.10) ────────────────────

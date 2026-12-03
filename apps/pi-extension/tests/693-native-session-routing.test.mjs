@@ -106,9 +106,8 @@ except urllib.error.HTTPError as y:print(json.dumps({'status':y.code,'body':y.re
     const execute = (name, params) => extension.tools.get(name).definition.execute(name, params, undefined, undefined, runner.createContext());
     const resumeArgs = { project_root: root, continuity_id: continuity, mode: 'compact_prompt' };
     const before = await execute('focusa_workpoint_resume', resumeArgs);
-    assert.equal(before.details?.canonical, true);
-    assert.equal(before.details?.resume_packet_v2?.canonical, true);
-    assert.equal(before.details.resume_packet_v2.workpoint_id, expectedWorkpoint);
+    assert.equal(before.details?.canonical, false, 'Saved-scope selectors do not bind a fresh SDK session');
+    assert.equal(report.requests.some(x => x.path === '/v1/workpoint/resume'), false);
     await execute('focusa_project_identity', { cwd: root, project_root: root });
     await runner.emit({ type: 'session_start', reason: 'startup' });
     await execute('focusa_workpoint_resume', resumeArgs);
@@ -179,6 +178,12 @@ except urllib.error.HTTPError as y:print(json.dumps({'status':y.code,'body':y.re
     report.full_input_and_resume_verified = true;
     report.changed_ask_invalidates_old_binding = true;
     // Both IDs come from the actual SDK, not fixture-provided actor strings.
+    const readsBeforeForeign = report.requests.filter(x => x.path === '/v1/workpoint/resume').length;
+    const oldKey = state.attachmentRuntimeRegistry.boundSessionAttachment(sid);
+    const denied = await execute('focusa_workpoint_resume', { ...resumeArgs, continuity_id: continuity + '-sibling' });
+    assert.equal(denied.details?.canonical, false);
+    assert.equal(report.requests.filter(x => x.path === '/v1/workpoint/resume').length, readsBeforeForeign);
+    assert.deepEqual(state.attachmentRuntimeRegistry.boundSessionAttachment(sid), oldKey);
     const previousRuntime = runtimeState();
     const previousAsk = structuredClone(previousRuntime.currentAsk);
     session.newSession();

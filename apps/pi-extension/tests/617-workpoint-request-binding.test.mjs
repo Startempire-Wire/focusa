@@ -582,11 +582,11 @@ function startupRecoveryFixture(data, fresh = null) {
     .map(name => [name, () => order.push(name)]));
   loadSourceSection('session.ts', '        // §33.5 + §33.7: restore resumable session metadata',
     '        // Explicitly clear stale pollution', {
-      ...setters, getAttachmentRuntime: () => r, d: data, ctx: { cwd: r.sessionCwd },
+      ...setters, continuityRestored: false, getAttachmentRuntime: () => r, d: data, ctx: { cwd: r.sessionCwd },
       eventSessionId: r.sessionFrameKey, selectedBindingRoot: r.sessionCwd, localBinding: {},
       setTurnCount: count => { r.turnCount = count; }, setTotalCompactions() {},
       seedCurrentAskFromPersistedState: (ctx, d) => { order.push('seed'); seed(ctx, d); },
-      adoptPersistedContinuityForSession: (...args) => { order.push('adopt'); adopt(...args); },
+      adoptPersistedContinuityForSession: (...args) => { order.push('adopt'); return adopt(...args); },
     }, 'undefined');
   return { r, order };
 }
@@ -617,6 +617,17 @@ test('startup does not turn saved action permission into a fresh grant', () => {
   assert.equal(r.activeWorkpointPacket.matches_current_ask_scope, false);
   assert.equal(r.activeWorkpointPacket.current_ask_scope.action_authority_for_current_ask, false);
   assert.equal(saved.activeWorkpointPacket.action_authority_for_current_ask, true);
+});
+
+test('malformed or conflicting saved packet cannot install its continuity', () => {
+  for (const patch of [{ canonical: false }, { continuity_id: 'another-assignment' },
+    { session_identity: { pi_session_id: 'another-pane' } }]) {
+    const saved = startupSavedState();
+    Object.assign(saved.activeWorkpointPacket, patch);
+    const { r } = startupRecoveryFixture(saved);
+    assert.equal(r.continuityId, '');
+    assert.equal(r.activeWorkpointPacket, null);
+  }
 });
 
 test('startup keeps fresh steering while recovering saved continuity', () => {
