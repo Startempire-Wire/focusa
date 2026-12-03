@@ -199,7 +199,7 @@ pub fn resolve_workstream_for_scope(
     }
     let root = project_root.trim_end_matches('/');
     let mut statement = conn.prepare(
-        "SELECT workstream_id, root_json FROM workstream_roots
+        "SELECT workstream_id, root_json, state FROM workstream_roots
          WHERE canonical_root = ?1 AND continuity_id = ?2 LIMIT 2",
     )?;
     let mut rows = statement.query(rusqlite::params![root, continuity_id])?;
@@ -208,6 +208,7 @@ pub fn resolve_workstream_for_scope(
     };
     let id: String = row.get(0)?;
     let raw: String = row.get(1)?;
+    let indexed_state: String = row.get(2)?;
     let record: WorkstreamRoot = serde_json::from_str(&raw)?;
     if rows.next()?.is_some() {
         return Err(anyhow!("ambiguous Workstream association"));
@@ -219,7 +220,40 @@ pub fn resolve_workstream_for_scope(
     {
         return Err(anyhow!("Workstream identity differs from indexed scope"));
     }
+    if serde_json::from_str::<WorkstreamState>(&indexed_state)? != record.state {
+        return Err(anyhow!("Workstream state differs from indexed state"));
+    }
     Ok(Some(record))
+}
+
+/// Read-only commissioning precondition. A match identifies the existing
+/// local assignment, not the caller or permission to attach to it.
+pub fn existing_commissioning_target(
+    conn: &Connection,
+    project_root: &str,
+    continuity_id: &str,
+    workstream_id: &str,
+) -> Result<WorkstreamRoot> {
+    if [project_root, continuity_id, workstream_id]
+        .iter()
+        .any(|value| value.trim().is_empty())
+    {
+        return Err(anyhow!("missing commissioning target identity"));
+    }
+    let target = resolve_workstream_for_scope(conn, project_root, continuity_id)?
+        .ok_or_else(|| anyhow!("commissioning requires an existing Workstream"))?;
+    if target.workstream_id != workstream_id
+        || target.state != WorkstreamState::Active
+        || target.root_scope.scope_kind != "project"
+        || target.root_scope.remote_binding_id.is_some()
+        || !matches!(
+            target.root_scope.working_subpath.as_deref(),
+            None | Some("primary")
+        )
+    {
+        return Err(anyhow!("not the requested active local Workstream"));
+    }
+    Ok(target)
 }
 
 /// Partition path resolver (docs/164): state/evidence/compaction roots are
@@ -314,6 +348,25 @@ mod tests {
             created_at: "2026-08-15T00:00:00Z".into(),
             updated_at: "2026-08-15T00:00:00Z".into(),
         }
+    }
+
+    #[test]
+    fn commissioning_target_is_exact_active_and_read_only() {
+        let db = conn();
+        let dir = std::env::temp_dir().join("commissioning-target-fixture");
+        let path = dir.to_str().unwrap();
+        let mut target = root("assignment-a", "continuity-a", path);
+        target.root_scope.scope_kind = "project".into();
+        upsert_workstream(&db, &target).unwrap();
+        db.execute_batch("PRAGMA query_only = ON").unwrap();
+        let lookup = |continuity, id| existing_commissioning_target(&db, path, continuity, id);
+        assert_eq!(lookup("continuity-a", "assignment-a").unwrap(), target);
+        assert!(lookup("continuity-a", "assignment-b").is_err());
+        assert!(lookup("continuity-b", "assignment-a").is_err());
+        db.execute_batch("PRAGMA query_only = OFF").unwrap();
+        target.state = WorkstreamState::Suspended;
+        upsert_workstream(&db, &target).unwrap();
+        assert!(lookup("continuity-a", "assignment-a").is_err());
     }
 
     #[test]
