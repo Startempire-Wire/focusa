@@ -175,27 +175,29 @@ fn coordination_conflict_uses_plain_language_and_confirmed_takeover() {
 fn confirmed_same_continuity_reconciliation_does_not_reuse_stale_ready_packet() {
     let root = test_root("same-continuity-recovery");
     let mut request = complete_request(&root);
-    write_json_atomic(
-        &root.join(".focusa-project.json"),
-        &json!({
-            "genesis_binding": {"status": "ready", "continuity_id": request.continuity_id}
-        }),
-    )
-    .unwrap();
-    write_json_atomic(
-        &packet_path(&root),
-        &json!({
-            "status": "ready", "idempotency_key": "old-transaction"
-        }),
-    )
-    .unwrap();
-    assert!(existing_readiness_gate(&root, &request).unwrap().is_some());
+    let (mut marker, mut packet) = write_genesis_status_fixture(&root);
+    marker["genesis_binding"]["continuity_id"] = json!(request.continuity_id);
+    packet["authority"]["continuity_id"] = json!(request.continuity_id);
+    let mut original = request.clone();
+    original.idempotency_key = "old-transaction".into();
+    let digest = request_digest(&root, &original);
+    marker["genesis_binding"]["operation_input_digest"] = json!(digest);
+    packet["operation_input_digest"] = json!(digest);
+    packet["idempotency_key"] = json!(original.idempotency_key);
+    write_json_atomic(&root.join(".focusa-project.json"), &marker).unwrap();
+    write_json_atomic(&packet_path(&root), &packet).unwrap();
+    assert!(existing_readiness_gate(&root, &request).is_err());
     request.takeover = Some(true);
-    assert!(existing_readiness_gate(&root, &request).unwrap().is_some());
+    assert!(existing_readiness_gate(&root, &request).is_err());
     request.confirm = Some(true);
     assert!(existing_readiness_gate(&root, &request).unwrap().is_none());
-    request.idempotency_key = "old-transaction".into();
-    assert!(existing_readiness_gate(&root, &request).unwrap().is_some());
+    request.idempotency_key = original.idempotency_key;
+    assert_eq!(
+        existing_readiness_gate(&root, &request).unwrap(),
+        Some(packet.clone())
+    );
+    request.hlt = Some("changed semantic input".into());
+    assert!(existing_readiness_gate(&root, &request).is_err());
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -260,7 +262,7 @@ fn genesis_uses_shared_ladder_compiler_and_commits_history_before_readiness() {
         .find("packet[\"status\"] = json!(\"ready\")")
         .unwrap();
     let commit_records = source
-        .find("commit_genesis_records(&state, &root, &req, &packet, scope_ref).await?")
+        .find("commit_genesis_records(&state, root, &req, &packet, scope_ref).await?")
         .unwrap();
     // The function is defined after its caller. Compare execution order at
     // the call site separately from the append order inside the function.
@@ -277,7 +279,7 @@ fn marker_is_committed_only_after_ready_packet_in_source_contract() {
         .find("packet[\"status\"] = json!(\"ready\")")
         .unwrap();
     let packet_write = source[ready..]
-        .find("write_json_atomic(&packet_path(&root), &packet)")
+        .find("write_json_atomic(&packet_path(root), &packet)")
         .unwrap()
         + ready;
     let marker_write = source[packet_write..]
@@ -305,21 +307,24 @@ async fn resume_checks_marker_commit_point_before_reusing_ready_packet() {
     ready["first_workpoint"] = json!({"workpoint_id":"synthetic-workpoint", "canonical":true});
     write_json_atomic(&packet_path(&root), &ready).unwrap();
     let (state, _) = crate::routes::turn::tests::setup_state(None).await;
-    let Json(reply) = resume(
+    let (status, _) = resume(
         State(state.clone()),
         axum::http::HeaderMap::new(),
         Json(complete_request(&root)),
     )
     .await
-    .expect("uncommitted packet can return staged recovery");
-    assert_ne!(
-        reply["status"], "ready",
-        "resume trusted a ready journal without the marker commit point"
-    );
+    .unwrap_err();
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(read_json(&packet_path(&root)).unwrap(), Some(ready.clone()));
+    ready["readiness_receipt"] =
+        json!({"receipt_id":"synthetic-receipt","trajectory_id":"synthetic-trajectory"});
     marker["genesis_binding"] = json!({
         "status":"ready", "continuity_id":req.continuity_id,
-        "workpoint_id":"synthetic-workpoint"
+        "workpoint_id":"synthetic-workpoint", "receipt_id":"synthetic-receipt", "trajectory_id":"synthetic-trajectory"
     });
+    let digest = request_digest(&root, &req);
+    marker["genesis_binding"]["operation_input_digest"] = json!(digest);
+    ready["operation_input_digest"] = json!(digest);
     write_json_atomic(&marker_path, &marker).unwrap();
     write_json_atomic(&packet_path(&root), &ready).unwrap();
     let before = std::fs::read(packet_path(&root)).unwrap();
@@ -401,3 +406,6 @@ fn remote_inventory_planner_uses_owned_export_not_request_tasks() {
     let packet = build_remote_staged_packet(&req, None, graph).unwrap();
     assert_eq!(packet["first_workpoint_candidate"]["id"], "a");
 }
+
+#[path = "project_genesis_transaction_tests.rs"]
+mod transactions;

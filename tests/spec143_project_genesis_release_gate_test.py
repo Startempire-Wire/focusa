@@ -83,6 +83,8 @@ for path in (
     ROOT / "crates/focusa-api/src/routes/project_genesis_support.rs",
     ROOT / "crates/focusa-api/src/routes/project_genesis_records.rs",
     ROOT / "crates/focusa-api/src/routes/project_genesis_tests.rs",
+    ROOT / "crates/focusa-api/src/routes/project_genesis_beads.rs",
+    ROOT / "crates/focusa-api/src/routes/project_genesis_transaction_tests.rs",
 ):
     assert len(path.read_text().splitlines()) < 500, path
 

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { loadRegisteredTool } from './helpers/registered-tool-harness.mjs';
 
 const helperSections = [
-  ['export function toolResult(', 'import type { ExtensionAPI }'],
+  ['export function toolResult(', '\nimport type '],
   ['function safeErrorText(', 'import { registerAgentRuntimeTools'],
 ];
 

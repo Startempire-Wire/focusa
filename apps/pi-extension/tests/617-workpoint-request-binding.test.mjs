@@ -300,15 +300,19 @@ test('prepared goal marker recovery is exact, permitted through the normal route
 function toolFixture(onFetch = () => {}, response = reply(), adoptionAllowed = true, transportOk = true) {
   const r = runtime();
   const adopted = [];
+  const caller = { session_id: r.sessionFrameKey, workstream: { continuity_id: r.continuityId,
+    root_scope: { scope_kind: 'project', root_path: r.sessionCwd } } };
+  r.projectBindingDecisions = { [r.sessionFrameKey]: { state: 'BOUND', selected_project_root: r.sessionCwd,
+    selected_worktree_root: r.sessionCwd, continuity_id: r.continuityId, working_subpath_id: 'primary' } };
   let sent;
   const tool = loadRegisteredTool('focusa_workpoint_resume', {
     ...binding,
     getAttachmentRuntime: () => r,
-    resolveFocusaToolProjectRoot: async () => r.sessionCwd,
-    projectRootConfirmationGate: () => null,
+    currentAttachmentKey: () => caller,
+    normalizeProjectRoot: value => String(value || ''),
     isProjectRootAuthoritySafe: () => true,
-    ensureContinuityId: () => r.continuityId,
-    buildFocusaSessionIdentity: async () => ({}),
+    ensureContinuityId: () => assert.fail('resume must not initialize'),
+    buildFocusaSessionIdentity: async () => ({ working_subpath_id: 'primary' }),
     focusaFetchDetailed: async (_path, request) => {
       sent = JSON.parse(request.body);
       await onFetch(r);
@@ -336,6 +340,17 @@ test('registered manual resume stamps the evaluated ask before scope adoption', 
   assert.equal(result.details.action_authority_for_current_ask, true);
   assert.equal(f.adopted.length, 1);
   assert.equal(f.adopted[0].current_ask_binding, f.sent().current_ask);
+});
+
+test('saved-scope continuity cannot replace native assignment despite a different ask', async () => {
+  const f = toolFixture();
+  const before = structuredClone(f.r);
+  const denied = await f.tool.execute('fixture-call', { project_root: f.r.sessionCwd,
+    continuity_id: 'marked-other-assignment', current_ask: 'review another task' });
+  assert.equal(denied.details.action_authority_for_current_ask, false);
+  assert.equal(f.sent(), undefined);
+  assert.deepEqual(f.adopted, []);
+  assert.deepEqual(f.r, before);
 });
 
 test('registered manual resume never adopts a late reply over a newer ask', async () => {
@@ -582,11 +597,11 @@ function startupRecoveryFixture(data, fresh = null) {
     .map(name => [name, () => order.push(name)]));
   loadSourceSection('session.ts', '        // §33.5 + §33.7: restore resumable session metadata',
     '        // Explicitly clear stale pollution', {
-      ...setters, getAttachmentRuntime: () => r, d: data, ctx: { cwd: r.sessionCwd },
+      ...setters, continuityRestored: false, getAttachmentRuntime: () => r, d: data, ctx: { cwd: r.sessionCwd },
       eventSessionId: r.sessionFrameKey, selectedBindingRoot: r.sessionCwd, localBinding: {},
       setTurnCount: count => { r.turnCount = count; }, setTotalCompactions() {},
       seedCurrentAskFromPersistedState: (ctx, d) => { order.push('seed'); seed(ctx, d); },
-      adoptPersistedContinuityForSession: (...args) => { order.push('adopt'); adopt(...args); },
+      adoptPersistedContinuityForSession: (...args) => { order.push('adopt'); return adopt(...args); },
     }, 'undefined');
   return { r, order };
 }
@@ -617,6 +632,17 @@ test('startup does not turn saved action permission into a fresh grant', () => {
   assert.equal(r.activeWorkpointPacket.matches_current_ask_scope, false);
   assert.equal(r.activeWorkpointPacket.current_ask_scope.action_authority_for_current_ask, false);
   assert.equal(saved.activeWorkpointPacket.action_authority_for_current_ask, true);
+});
+
+test('malformed or conflicting saved packet cannot install its continuity', () => {
+  for (const patch of [{ canonical: false }, { continuity_id: 'another-assignment' },
+    { session_identity: { pi_session_id: 'another-pane' } }]) {
+    const saved = startupSavedState();
+    Object.assign(saved.activeWorkpointPacket, patch);
+    const { r } = startupRecoveryFixture(saved);
+    assert.equal(r.continuityId, '');
+    assert.equal(r.activeWorkpointPacket, null);
+  }
 });
 
 test('startup keeps fresh steering while recovering saved continuity', () => {

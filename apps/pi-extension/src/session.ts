@@ -5,6 +5,7 @@
 //        §38.3 (health toggle)
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { registerCommissionCommand } from "./commission-command.js";
 import { Text } from "@earendil-works/pi-tui";
 import {
   captureResumeRequest, evaluateResumeRequest, readResumeWithPrimaryCompatibility, stampResumeRequest,
@@ -1372,6 +1373,7 @@ async function ensureProjectGenesis(
 }
 
 export function registerSession(pi: ExtensionAPI) {
+  registerCommissionCommand(pi);
   pi.registerEntryRenderer("focusa-bg-completion", (entry, { expanded }, theme) => {
     const data = (entry.data || {}) as any;
     if (data.schema !== PI_BACKGROUND_COMPLETION_ENTRY_SCHEMA || !data.attachment?.workstream?.root_scope) {
@@ -1428,12 +1430,15 @@ export function registerSession(pi: ExtensionAPI) {
         entry.data
       ) {
         const recovered = loadPersistedRecoveryState(entry.data);
+        if (recovered?.sessionId !== eventSessionId) continue;
         persistedBindingRoot = persistedProjectRootFromState(recovered);
-        const recoveredDecisions = recovered?.projectBindingDecisions;
-        if (recoveredDecisions && typeof recoveredDecisions === "object") {
-          const latest = Object.values(recoveredDecisions).at(-1);
-          if (latest && typeof latest === "object")
-            persistedBindingDecision = latest as ProjectBindingDecisionV1;
+        // Persistence keys decisions by native session. Map insertion order
+        // says nothing about which session owned the decision on reload.
+        const candidate = recovered.projectBindingDecisions?.[eventSessionId];
+        if (candidate && typeof candidate === "object" &&
+            candidate.continuity_id === recovered.continuityId &&
+            persistedBindingRoot && normalizeProjectRoot(candidate.selected_project_root) === normalizeProjectRoot(persistedBindingRoot)) {
+          persistedBindingDecision = candidate as ProjectBindingDecisionV1;
         }
         if (persistedBindingRoot || persistedBindingDecision) break;
       }
@@ -1525,7 +1530,9 @@ export function registerSession(pi: ExtensionAPI) {
         previousBindingDecision?.selected_worktree_root === selectedBindingCandidate?.active_worktree_root
         ? previousBindingDecision?.working_subpath_id : undefined,
       canonicalParentRoot: selectedBindingCandidate?.canonical_parent_root,
-      continuityId: selectedBindingRoot ? ensureContinuityId(selectedBindingRoot) : "unbound",
+      // Identity discovery is read-only. A project-root hit cannot create a
+      // continuity (in particular before an existing session is recovered).
+      continuityId: selectedBindingRoot ? getContinuityId() || "unbound" : "unbound",
       candidates: bindingCandidates,
       ambiguous: bindingAmbiguous,
       selectedRootSafe: !!selectedBindingRoot && isProjectRootAuthoritySafe(selectedBindingRoot),
@@ -1551,6 +1558,7 @@ export function registerSession(pi: ExtensionAPI) {
       getAttachmentRuntime().sessionCwd = selectedBindingRoot;
     }
     let persistedStateFound = false;
+    let continuityRestored = false;
     let persistedProjectRoot = "";
     let projectMismatchDetected = bindingAmbiguous;
     for (let i = entries.length - 1; i >= 0; i--) {
@@ -1561,7 +1569,7 @@ export function registerSession(pi: ExtensionAPI) {
         e.data
       ) {
         const d = loadPersistedRecoveryState(e.data);
-        if (!d) continue;
+        if (!d || d.sessionId !== eventSessionId) continue;
         const candidateProjectRoot = persistedProjectRootFromState(d);
         const currentProjectRoot = selectedBindingRoot || normalizeProjectRoot(localBinding.projectRoot);
         const exactRootMatch =
@@ -1573,6 +1581,11 @@ export function registerSession(pi: ExtensionAPI) {
         persistedStateFound = !bindingAmbiguous;
         persistedProjectRoot = candidateProjectRoot || currentProjectRoot;
         if (bindingAmbiguous) continue;
+        const attached = currentAttachmentKey();
+        if (!attached || attached.session_id !== eventSessionId ||
+            attached.workstream.root_scope.scope_kind !== "project" ||
+            normalizeProjectRoot(attached.workstream.root_scope.root_path) !== currentProjectRoot ||
+            attached.workstream.continuity_id !== d.continuityId) break;
         // §33.5 + §33.7: restore resumable session metadata and safe local shadow,
         // but do not blindly reuse stale frame identity outside WBM mode.
         getAttachmentRuntime().localDecisions = d.decisions || [];
@@ -1609,9 +1622,14 @@ export function registerSession(pi: ExtensionAPI) {
           getAttachmentRuntime().pendingLifecycleAdvisories = d.pendingLifecycleAdvisories;
         if (d.sessionProjectClassification)
           getAttachmentRuntime().sessionProjectClassification = d.sessionProjectClassification;
-        if (d.piSessionProjectRegistry)
-          getAttachmentRuntime().piSessionProjectRegistry = d.piSessionProjectRegistry;
-        adoptPersistedContinuityForSession(
+        // A persisted registry may contain other panes. Restore only this
+        // pane's entry, without replacing any other live registration.
+        const savedRegistration = d.piSessionProjectRegistry?.[eventSessionId];
+        if (savedRegistration && savedRegistration.continuity_id === d.continuityId &&
+            normalizeProjectRoot(savedRegistration.project_root) === currentProjectRoot) {
+          getAttachmentRuntime().piSessionProjectRegistry[eventSessionId] = savedRegistration;
+        }
+        continuityRestored = adoptPersistedContinuityForSession(
           d,
           eventSessionId,
           selectedBindingRoot || localBinding.projectRoot
@@ -1645,11 +1663,29 @@ export function registerSession(pi: ExtensionAPI) {
     getAttachmentRuntime().sessionProjectClassification = sessionProjectClassification;
     if (sessionProjectClassification === "new_session_new_project") {
       queueUnboundProjectNag(pi, ctx, "new_session_new_project");
+      // #672: no marker or native recovery anchor. Discovery and explicit
+      // commissioning remain available, but startup owns no assignment here.
+      ctx.ui.setStatus("focusa", "Focusa: no project attached");
+      return;
+    }
+    // An unsuccessful restoration is not a request for a new assignment.
+    // In particular, a matching cache header or project marker is not a
+    // substitute for the native origin of the saved work.
+    const restoring = persistedStateFound || sessionStartReason === "reload" ||
+      sessionStartReason === "resume" || sessionStartReason === "fork";
+    const existingAttachment = currentAttachmentKey();
+    const ownsRecoveredAssignment = existingAttachment?.session_id === eventSessionId &&
+      existingAttachment.workstream.root_scope.scope_kind === "project" &&
+      normalizeProjectRoot(existingAttachment.workstream.root_scope.root_path) === selectedBindingRoot &&
+      existingAttachment.workstream.continuity_id === getAttachmentRuntime().continuityId;
+    if (projectMismatchDetected || (restoring && (!continuityRestored || !ownsRecoveredAssignment))) {
+      ctx.ui.setStatus("focusa", "Focusa: attachment unverified; conversation remains available");
+      return;
     }
     const classifiedRoot = selectedBindingRoot || normalizeProjectRoot(localBinding.projectRoot);
     getAttachmentRuntime().piSessionProjectRegistry[eventSessionId] = {
       project_root: classifiedRoot,
-      continuity_id: ensureContinuityId(classifiedRoot),
+      continuity_id: restoring ? getAttachmentRuntime().continuityId : ensureContinuityId(classifiedRoot),
       latest_workpoint_id: getActiveWorkpointPacket()?.workpoint_id,
       classification: sessionProjectClassification,
       last_seen_at: Date.now(),
@@ -1719,7 +1755,7 @@ export function registerSession(pi: ExtensionAPI) {
       queueProjectIdentityBootstrapTurn(pi, ctx, detectedProjectRoot, "session_start");
       return;
     }
-    ensureContinuityId(projectRoot);
+    if (!restoring) ensureContinuityId(projectRoot);
     const projectBindingDecisionV1 = await promptForProjectVerifyIfNeeded(
       pi,
       ctx,

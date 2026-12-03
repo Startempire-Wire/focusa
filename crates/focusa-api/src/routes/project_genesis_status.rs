@@ -50,7 +50,7 @@ fn inspect(
             })),
         ));
     }
-    let packet = read_json(&packet_path(&root)).ok_or_else(|| {
+    let packet = read_json(&packet_path(&root))?.ok_or_else(|| {
         (
             StatusCode::NOT_FOUND,
             Json(json!({
@@ -75,21 +75,9 @@ fn inspect(
         && identity_root.as_deref() == Some(canonical_root_string.as_ref())
         && actual_continuity.is_some()
         && actual_continuity == requested_continuity;
-    let marker = read_json(&root.join(".focusa-project.json")).unwrap_or(Value::Null);
+    let marker = read_json(&root.join(".focusa-project.json"))?.unwrap_or(Value::Null);
     let binding = &marker["genesis_binding"];
-    let references_match = [
-        (&binding["workpoint_id"], &packet["first_workpoint"]["workpoint_id"]),
-        (&binding["receipt_id"], &packet["readiness_receipt"]["receipt_id"]),
-        (&binding["trajectory_id"], &packet["readiness_receipt"]["trajectory_id"]),
-    ]
-    .iter()
-    .all(|(left, right)| {
-        matches!((left.as_str(), right.as_str()), (Some(a), Some(b)) if !a.trim().is_empty() && a == b)
-    });
-    let committed = binding["status"] == "ready"
-        && binding["continuity_id"].as_str() == actual_continuity.as_deref()
-        && references_match
-        && packet["first_workpoint"]["canonical"] == true;
+    let committed = committed_publication_matches(binding, &packet);
     let supported =
         packet["schema"] == GENESIS_SCHEMA && packet["project_identity"]["verified"] == true;
     let ready = packet["status"] == "ready";

@@ -2,9 +2,9 @@
 
 Generated from current Axum route declarations plus the Spec135/Spec141 operation registry. Explicit inline cfg(test) modules are excluded. This source inventory does not prove HTTP mounting, permissions, or installed availability. It is release-gated; do not edit route rows manually.
 
-- Classified paths: `681`
+- Classified paths: `686`
 - Agent eligible: `168`
-- Operator only: `501`
+- Operator only: `506`
 - Public health/pairing: `6`
 - Internal: `6`
 
@@ -598,6 +598,46 @@ Machine authority: [`route-classification.json`](../contracts/spec141/generated-
 - Classification: `operator_only`
 - Rationale: Not in the curated agent operation registry; requires explicit operator/application workflow authority.
 - Sources: `crates/focusa-api/src/routes/attachments.rs`
+- Agent operations: none
+
+### `/v1/attachments/commission/accept`
+
+- Methods: `POST /v1/attachments/commission/accept`
+- Classification: `operator_only`
+- Rationale: Not in the curated agent operation registry; requires explicit operator/application workflow authority.
+- Sources: `crates/focusa-api/src/routes/attachment_commission_http.rs`
+- Agent operations: none
+
+### `/v1/attachments/commission/approve`
+
+- Methods: `POST /v1/attachments/commission/approve`
+- Classification: `operator_only`
+- Rationale: Not in the curated agent operation registry; requires explicit operator/application workflow authority.
+- Sources: `crates/focusa-api/src/routes/attachment_commission_http.rs`
+- Agent operations: none
+
+### `/v1/attachments/commission/delegate`
+
+- Methods: `POST /v1/attachments/commission/delegate`
+- Classification: `operator_only`
+- Rationale: Not in the curated agent operation registry; requires explicit operator/application workflow authority.
+- Sources: `crates/focusa-api/src/routes/attachment_commission_http.rs`
+- Agent operations: none
+
+### `/v1/attachments/commission/receipt`
+
+- Methods: `POST /v1/attachments/commission/receipt`
+- Classification: `operator_only`
+- Rationale: Not in the curated agent operation registry; requires explicit operator/application workflow authority.
+- Sources: `crates/focusa-api/src/routes/attachment_commission_http.rs`
+- Agent operations: none
+
+### `/v1/attachments/commission/revoke`
+
+- Methods: `POST /v1/attachments/commission/revoke`
+- Classification: `operator_only`
+- Rationale: Not in the curated agent operation registry; requires explicit operator/application workflow authority.
+- Sources: `crates/focusa-api/src/routes/attachment_commission_http.rs`
 - Agent operations: none
 
 ### `/v1/attachments/detach`

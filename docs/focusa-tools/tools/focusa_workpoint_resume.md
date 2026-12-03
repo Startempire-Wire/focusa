@@ -85,4 +85,4 @@ Likely next: `focusa_trajectory_view`, `focusa_active_object_resolve`, `focusa_e
 - CLI: `focusa workpoint resume`.
 - REST: `POST /v1/workpoint/resume`.
 - Specification: contract registry.
-- Descriptor digest: `sha256:cb8036174f7e44984654236083aa5624db1ae81b70ee2d3f02e715ce2e026bd5`.
+- Descriptor digest: `sha256:8fda0f5cc67b128e4bf5a8bb857d8b15ac4ca22e05b1068e23caab82d8edf02a`.

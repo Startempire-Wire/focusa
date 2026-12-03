@@ -1,23 +1,23 @@
 {
   "schema": "focusa.distribution_manifest.v1",
   "release_version": "0.9.216-dev",
-  "source_commit": "b5db74a86",
-  "generated_at": "2026-11-28T22:14:15.067200Z",
+  "source_commit": "5fbee721a",
+  "generated_at": "2026-12-03T10:33:45.812344Z",
   "digest_contract": "sha256-tree-v1",
   "artifacts": {
     "Cargo.toml": "sha256:ba4b09162de116a9c51b9ecd9df6fd71285ebfdea4e0c2fafe46f79ed238127a",
     "apps/pi-extension/package.json": "sha256:3e2ea0a22e4e4d6c3bb35261242e6d4f96aae952130e0233fc56f3bc74a75e1e",
     "crates/focusa-core/src/hlt_extrapolation.rs": "sha256:2155f36bc42db7be22d2a2895e3cfa8e9fafcaa1744ffb5e84be669bfe175ba8",
     "crates/focusa-core/src/lib.rs": "sha256:2db43071bb500d7b16895a05f62cb6ad6fb572969c228d4e7f22f6e6b1b7dc59",
-    "docs/contracts/spec141/generated-capability-v2/agent-card.json": "sha256:cf69af9e9b0887b3b15e0705a4f04f96a0f5fcdbc7fdabd615584c174d55628d",
-    "docs/contracts/spec141/generated-capability-v2/mcp-tools.json": "sha256:c2ec673d46c54ea1186b41092624c9f972c442f63b170fd7d2231068d0f81382",
-    "docs/contracts/spec141/generated-capability-v2/pi-tools.json": "sha256:427d612c89b9356f651efc48f357499da56c96509bc1627e2b50023ce2879130"
+    "docs/contracts/spec141/generated-capability-v2/agent-card.json": "sha256:881499e08723c9797c0daa7c086a95093edaa25d6e2e7c3bb74139e578ba8d06",
+    "docs/contracts/spec141/generated-capability-v2/mcp-tools.json": "sha256:54dcb825ffa8a39826b121a8da8fdd2aab43bd6684f517aa93b4663f5e81121a",
+    "docs/contracts/spec141/generated-capability-v2/pi-tools.json": "sha256:1122b60e403f1fcb4f4ca6f4de6422ab90114d5307baa5f8d43cbda7d4766c1a"
   },
   "components": {
     "rust_runtime": {
       "algorithm": "sha256-tree-v1",
-      "sha256": "sha256:17ba85e87c3d81316a9ad82ab5375e3b27638f13dbf1ad346b0e55a08dce12a8",
-      "file_count": 883,
+      "sha256": "sha256:0c8146b4e1b4963c4a0ed9d6a0ba3e070bd54a8b47cf56c6bb804a14dea6c741",
+      "file_count": 891,
       "source_paths": [
         "Cargo.toml",
         "Cargo.lock",
@@ -26,15 +26,15 @@
     },
     "pi_extension": {
       "algorithm": "sha256-tree-v1",
-      "sha256": "sha256:cd873ff8cb339b9e569f5dc245683a8c9538d2eaed07c23236bc6cad5d0c7f5e",
-      "file_count": 229,
+      "sha256": "sha256:b172f1b29c4e56ea16db91671c33583556ad4e8a6b093fca23311d7720a87409",
+      "file_count": 234,
       "source_paths": [
         "apps/pi-extension"
       ]
     },
     "agent_skills": {
       "algorithm": "sha256-tree-v1",
-      "sha256": "sha256:8d0f0afeb4fcf0363f585902d9290f55b48353a7913ecb2572b32767e6829abb",
+      "sha256": "sha256:e982b3c0cb78906b142025e0b8725226a99c369a8a00153154c6e05e22abbb6a",
       "file_count": 66,
       "source_paths": [
         ".pi/skills",
@@ -43,7 +43,7 @@
     },
     "documentation": {
       "algorithm": "sha256-tree-v1",
-      "sha256": "sha256:5d588713e6af75c67aa52b717393d8ce4e483a598289b3aae98ae6c8a1d2d270",
+      "sha256": "sha256:8342baa471adc69b1483d11bcf1220663686b73af7ce5b316382ed537a207a2f",
       "file_count": 159,
       "source_paths": [
         "AGENTS.md",
@@ -77,7 +77,7 @@
     },
     "release_tooling": {
       "algorithm": "sha256-tree-v1",
-      "sha256": "sha256:154d69781df4d5e20149c300bc446e9fa9cbbbbf5ccfcd6df9ddeb93c7970086",
+      "sha256": "sha256:9028332dff6cc7413625a818076ffad49bca296b8f6fead6375abed61925ca85",
       "file_count": 43,
       "source_paths": [
         ".appveyor.yml",
@@ -128,10 +128,10 @@
     "capability_surfaces": {
       "contract_count": 157,
       "registry_sha256": "sha256:8538e15fd5daefe969c355dccd9122f7a150ff4170e2207bb4066cb1d3ba2513",
-      "agent_card_sha256": "sha256:cf69af9e9b0887b3b15e0705a4f04f96a0f5fcdbc7fdabd615584c174d55628d",
-      "pi_tools_sha256": "sha256:427d612c89b9356f651efc48f357499da56c96509bc1627e2b50023ce2879130",
-      "mcp_tools_sha256": "sha256:c2ec673d46c54ea1186b41092624c9f972c442f63b170fd7d2231068d0f81382",
-      "openai_tools_sha256": "sha256:6f7d8f0da1c94ff8afe7631c4688b1b6a805f58aa68e78a62d3422f743f88812",
+      "agent_card_sha256": "sha256:881499e08723c9797c0daa7c086a95093edaa25d6e2e7c3bb74139e578ba8d06",
+      "pi_tools_sha256": "sha256:1122b60e403f1fcb4f4ca6f4de6422ab90114d5307baa5f8d43cbda7d4766c1a",
+      "mcp_tools_sha256": "sha256:54dcb825ffa8a39826b121a8da8fdd2aab43bd6684f517aa93b4663f5e81121a",
+      "openai_tools_sha256": "sha256:3e6bc730328dfe93dbbe10972b3ec475f8319846263c3073fe47f4eba73ee1fd",
       "openapi_sha256": "sha256:0f546097ba0a5c5c1697e00a26ca7f7c37ac5aa8294499f95ab6781bf5062f17"
     },
     "runtime_contract": {

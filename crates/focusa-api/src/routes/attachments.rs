@@ -20,6 +20,13 @@ use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
 
+#[path = "attachment_commission.rs"]
+mod commission;
+#[path = "attachment_commission_http.rs"]
+mod commission_http;
+#[path = "attachment_possession.rs"]
+mod possession;
+
 type AttachmentResult<T = Json<serde_json::Value>> =
     Result<T, (StatusCode, Json<serde_json::Value>)>;
 
@@ -169,6 +176,7 @@ async fn list(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
+        .merge(commission_http::router())
         .route("/v1/attachments/attach", post(attach))
         .route("/v1/attachments/detach", post(detach))
         .route("/v1/attachments/list", get(list))

@@ -1,5 +1,7 @@
 //! Bounded Project Genesis packet, storage, task-provider, and inference helpers.
 
+use super::project_genesis_beads::discover_beads_tasks;
+pub(super) use super::project_genesis_beads::{existing_ready_beads_task, select_first_task};
 use axum::{Json, http::StatusCode};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -7,7 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{BufRead, BufReader, Read, Write},
+    io::Write,
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -141,8 +143,26 @@ pub(super) fn write_json_atomic(path: &Path, value: &Value) -> Result<(), String
     Ok(())
 }
 
-pub(super) fn read_json(path: &Path) -> Option<Value> {
-    serde_json::from_slice(&fs::read(path).ok()?).ok()
+pub(super) fn read_json(path: &Path) -> Result<Option<Value>, (StatusCode, Json<Value>)> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => {
+            return Err(reject(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "genesis_record_unreadable",
+                "cannot read existing Genesis record",
+            ));
+        }
+    };
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(record) if record.is_object() => Ok(Some(record)),
+        _ => Err(reject(
+            StatusCode::CONFLICT,
+            "genesis_record_malformed",
+            "existing Genesis record is not a JSON object",
+        )),
+    }
 }
 
 pub(super) fn stable_id(prefix: &str, root: &Path, key: &str) -> String {
@@ -171,123 +191,6 @@ pub(super) fn clean(value: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
-}
-
-fn discover_beads_tasks(root: &Path) -> Vec<GenesisTaskInput> {
-    let path = root.join(".beads").join("issues.jsonl");
-    let Ok(file) = File::open(path) else {
-        return Vec::new();
-    };
-    project_beads_tasks(
-        BufReader::new(file)
-            .lines()
-            .map_while(Result::ok)
-            .filter_map(|line| serde_json::from_str(&line).ok()),
-    )
-}
-
-/// Automatic preparation never picks a new task by title or priority. Prove
-/// the already selected task against the same project-owned provider used by
-/// local Genesis, and reject unavailable or ambiguous provider records.
-pub(super) fn existing_ready_beads_task(root: &Path, id: &str) -> bool {
-    const MAX_EXPORT_BYTES: u64 = 32 * 1024 * 1024;
-    let index = root.join(".beads/issues.jsonl");
-    if !index.canonicalize().is_ok_and(|path| path == index)
-        || !index
-            .metadata()
-            .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_EXPORT_BYTES)
-    {
-        return false;
-    }
-    let Ok(file) = File::open(index) else {
-        return false;
-    };
-    let mut exact = None;
-    let mut processed = 0_u64;
-    for line in BufReader::new(file.take(MAX_EXPORT_BYTES + 1)).lines() {
-        let Ok(line) = line else { return false };
-        processed += line.len() as u64 + 1;
-        if processed >= MAX_EXPORT_BYTES {
-            return false;
-        }
-        if line.trim().is_empty() {
-            continue;
-        }
-        let Ok(issue) = serde_json::from_str::<Value>(&line) else {
-            return false;
-        };
-        if issue.get("id").and_then(Value::as_str) != Some(id) {
-            continue;
-        }
-        if exact.is_some()
-            || !matches!(
-                issue.get("status").and_then(Value::as_str),
-                Some("open" | "ready")
-            )
-            || issue.get("assignee").is_some_and(|assignee| {
-                !assignee.is_null() && !assignee.as_str().is_some_and(|name| name.trim().is_empty())
-            })
-        {
-            return false;
-        }
-        exact = Some(issue);
-    }
-    select_first_task(&project_beads_tasks(exact.into_iter())).is_some()
-}
-
-fn project_beads_tasks(issues: impl Iterator<Item = Value>) -> Vec<GenesisTaskInput> {
-    issues
-        .filter_map(|issue| {
-            let title = issue.get("title")?.as_str()?.trim();
-            if title.is_empty() {
-                return None;
-            }
-            let blocked_by = issue
-                .get("dependencies")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|dependency| {
-                    dependency
-                        .get("depends_on_id")
-                        .or_else(|| dependency.get("id"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                })
-                .collect();
-            Some(GenesisTaskInput {
-                id: issue.get("id").and_then(Value::as_str).map(str::to_string),
-                title: title.to_string(),
-                status: issue
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                priority: issue.get("priority").and_then(Value::as_i64),
-                blocked_by,
-                evidence_refs: Vec::new(),
-            })
-        })
-        .collect()
-}
-
-pub(super) fn select_first_task(tasks: &[GenesisTaskInput]) -> Option<GenesisTaskInput> {
-    let mut ready = tasks
-        .iter()
-        .filter(|task| {
-            matches!(
-                task.status.as_deref().unwrap_or("open"),
-                "open" | "in_progress" | "ready"
-            ) && task.blocked_by.is_empty()
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    ready.sort_by_key(|task| {
-        (
-            task.priority.unwrap_or(2),
-            task.id.clone().unwrap_or_default(),
-        )
-    });
-    ready.into_iter().next()
 }
 
 fn inferred_levels(req: &ProjectGenesisRequest, hlt: &str) -> (String, String, Vec<String>) {

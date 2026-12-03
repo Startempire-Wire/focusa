@@ -70,7 +70,7 @@ A rejected operation is not a stopped mission. Diagnose its exact cause, select 
 
 ## Routing metadata
 
-- prerequisites: verified ScopeRef/ProjectRootKey + WorkstreamId + ContinuityId and applicable AttachmentKey; project/cwd selection alone is not attachment
+- prerequisites: {skill.get("orientation_inputs", "verified ScopeRef/ProjectRootKey + WorkstreamId + ContinuityId and applicable AttachmentKey; project/cwd selection alone is not attachment")}
 - use_instead_when: use the narrower owner in `docs/contracts/65-focusa-skill-ownership-manifest.json`
 - next_skills: `focusa-workpoint`, `focusa-evidence-outcomes`, `focusa-metacognition`
 - failure_handoff: `focusa-troubleshooting`
@@ -91,6 +91,11 @@ Stable evidence or receipt refs must support any completion claim.
 def runbook_body(skill: dict) -> str:
     tools = skill["tools"]
     notes = skill.get("runbook_notes", [])
+    preconditions = (
+        "- " + skill["orientation_inputs"] + "\n- Execution still requires a verified assignment, attachment, writer and admitted operation."
+        if "orientation_inputs" in skill else
+        "- Verify project identity, exact Workstream/continuity and applicable runtime attachment; root plus continuity alone does not prove canonical cognition.\n- Resume or checkpoint the canonical Workpoint before long/risky work."
+    )
     domain_procedure = ""
     if notes:
         domain_procedure = (
@@ -102,8 +107,7 @@ def runbook_body(skill: dict) -> str:
 
 ## Preconditions
 
-- Verify project identity, exact Workstream/continuity and applicable runtime attachment; root plus continuity alone does not prove canonical cognition.
-- Resume or checkpoint the canonical Workpoint before long/risky work.
+{preconditions}
 - Confirm current operator steering and mutation approval boundaries.
 - Refresh preferred address, timezone, local time, operator state, goals, constraints, desired pace, and confirmed timeline.
 - Treat cwd and missing markers as weak evidence; inspect legacy project signals before suggesting creation or binding.

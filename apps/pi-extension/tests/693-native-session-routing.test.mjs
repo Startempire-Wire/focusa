@@ -17,6 +17,7 @@ test('native input fidelity and session switches never borrow the previous actor
   const root = required('FOCUSA_LIVE_PROJECT_ROOT');
   const continuity = required('FOCUSA_LIVE_CONTINUITY_ID');
   const expectedWorkpoint = required('FOCUSA_LIVE_WORKPOINT_ID');
+  const expectedSubpath = required('FOCUSA_LIVE_WORKING_SUBPATH_ID');
   const sdk = resolve(required('FOCUSA_NATIVE_PI_SDK_ROOT'), 'dist/core');
   const source = resolve(dirname(fileURLToPath(import.meta.url)), '../src');
   const evidence = required('FOCUSA_LIVE_SESSION_ROUTING_EVIDENCE');
@@ -105,9 +106,8 @@ except urllib.error.HTTPError as y:print(json.dumps({'status':y.code,'body':y.re
     const execute = (name, params) => extension.tools.get(name).definition.execute(name, params, undefined, undefined, runner.createContext());
     const resumeArgs = { project_root: root, continuity_id: continuity, mode: 'compact_prompt' };
     const before = await execute('focusa_workpoint_resume', resumeArgs);
-    assert.equal(before.details?.canonical, true);
-    assert.equal(before.details?.resume_packet_v2?.canonical, true);
-    assert.equal(before.details.resume_packet_v2.workpoint_id, expectedWorkpoint);
+    assert.equal(before.details?.canonical, false, 'Saved-scope selectors do not bind a fresh SDK session');
+    assert.equal(report.requests.some(x => x.path === '/v1/workpoint/resume'), false);
     await execute('focusa_project_identity', { cwd: root, project_root: root });
     await runner.emit({ type: 'session_start', reason: 'startup' });
     await execute('focusa_workpoint_resume', resumeArgs);
@@ -154,11 +154,20 @@ except urllib.error.HTTPError as y:print(json.dumps({'status':y.code,'body':y.re
     assert.ok(leaf, 'Native journal must have a real entry to retain');
     const compactionId = session.appendCompaction('Metadata-only native storage fixture; no model executed.', leaf, 0);
     assert.ok(session.getEntries().some(e => e.id === compactionId && e.type === 'compaction'));
-    await runner.emit({ type: 'session_start', reason: 'startup' });
+    await runner.emit({ type: 'session_start', reason: 'reload' });
     assert.equal(session.getSessionId(), sid);
     assert.equal(runtimeState().currentAsk?.text, ask, 'Same-session reload after native compaction must retain tail restrictions');
     assert.equal(runtimeState().currentAsk.sourceTurnId, sourceTurn);
-    await execute('focusa_workpoint_resume', resumeArgs);
+    // No explicit root, subpath or continuity override: inspect the actual
+    // reloaded pane's route. Saved-scope resume above is not this assertion.
+    const nativeReply = await execute('focusa_workpoint_resume', { mode: 'compact_prompt' });
+    const packet = nativeReply.details?.resume_packet_v2;
+    assert.equal(nativeReply.details?.canonical, true);
+    assert.equal(packet?.canonical, true);
+    assert.equal(packet?.project_root, root);
+    assert.equal(packet?.working_subpath_id, expectedSubpath);
+    assert.equal(packet?.continuity_id, continuity);
+    assert.equal(packet?.workpoint_id, expectedWorkpoint);
     assert.equal(report.requests.filter(x => x.path === '/v1/workpoint/resume').at(-1).ask, ask);
     report.model_metadata_and_compaction_reload_verified = true;
     report.model_summarization_executed = false;
@@ -169,12 +178,18 @@ except urllib.error.HTTPError as y:print(json.dumps({'status':y.code,'body':y.re
     report.full_input_and_resume_verified = true;
     report.changed_ask_invalidates_old_binding = true;
     // Both IDs come from the actual SDK, not fixture-provided actor strings.
+    const readsBeforeForeign = report.requests.filter(x => x.path === '/v1/workpoint/resume').length;
+    const oldKey = state.attachmentRuntimeRegistry.boundSessionAttachment(sid);
+    const denied = await execute('focusa_workpoint_resume', { ...resumeArgs, continuity_id: continuity + '-sibling' });
+    assert.equal(denied.details?.canonical, false);
+    assert.equal(report.requests.filter(x => x.path === '/v1/workpoint/resume').length, readsBeforeForeign);
+    assert.deepEqual(state.attachmentRuntimeRegistry.boundSessionAttachment(sid), oldKey);
     const previousRuntime = runtimeState();
     const previousAsk = structuredClone(previousRuntime.currentAsk);
     session.newSession();
     const nextSid = session.getSessionId();
     assert.notEqual(nextSid, sid);
-    await runner.emit({ type: 'session_start', reason: 'switch' });
+    await runner.emit({ type: 'session_start', reason: 'new' });
     const switched = observed.at(-1);
     report.session_switch = switched;
     assert.equal(switched.native_session_id, nextSid);
@@ -182,6 +197,15 @@ except urllib.error.HTTPError as y:print(json.dumps({'status':y.code,'body':y.re
     assert.notEqual(switched.selected_session_id, sid);
     assert.ok(!switched.ask_source_session_id || switched.ask_source_session_id === nextSid);
     assert.deepEqual(previousRuntime.currentAsk, previousAsk, 'Starting another session must not clear the prior session request');
+    // The successor has a real SDK identity in the same checkout. Even an exact
+    // saved parent target is not a grant to inherit that parent's assignment.
+    const beforeSuccessor = report.requests.filter(x => x.path === '/v1/workpoint/resume').length;
+    const inherited = await execute('focusa_workpoint_resume', { ...resumeArgs, current_ask: previousAsk.text });
+    assert.equal(inherited.details?.canonical, false, 'New native actor cannot borrow the parent receipt');
+    assert.equal(report.requests.filter(x => x.path === '/v1/workpoint/resume').length, beforeSuccessor);
+    assert.deepEqual(state.attachmentRuntimeRegistry.boundSessionAttachment(sid), oldKey);
+    assert.deepEqual(previousRuntime.currentAsk, previousAsk);
+    report.successor_denied_parent_assignment_without_transport = true;
     report.previous_session_request_preserved = true;
     report.status = 'native_session_actor_routing_and_input_fidelity_verified';
   } catch (error) {

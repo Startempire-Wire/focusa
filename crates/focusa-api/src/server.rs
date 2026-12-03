@@ -225,6 +225,9 @@ pub struct SupervisorPerfCounters {
 /// Shared state between API server and daemon.
 #[derive(Clone, Debug, Serialize)]
 pub struct WriterLease {
+    /// Canonical mutation resource, independent of caller partition spelling.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workpoint_target: Option<uuid::Uuid>,
     pub writer_id: String,
     pub fencing_token: u64,
     pub acquired_at: chrono::DateTime<chrono::Utc>,

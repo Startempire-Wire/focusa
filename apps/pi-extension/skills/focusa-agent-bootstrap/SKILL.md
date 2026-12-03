@@ -1,11 +1,11 @@
 ---
 name: focusa-agent-bootstrap
-description: "Use when orienting a new or resumed agent with bounded Focusa identity, Agent Card, progressive tool discovery, preload, Workpoint, and Trajectory context."
+description: "Use for a new assignment, Genesis commissioning, missing first Workpoint, or orientation after context loss. Inspect the project baseline before initializing anything."
 ---
 
 # Focusa Agent Bootstrap
 
-Use when orienting a new or resumed agent with bounded Focusa identity, Agent Card, progressive tool discovery, preload, Workpoint, and Trajectory context.
+Use for a new assignment, Genesis commissioning, missing first Workpoint, or orientation after context loss. Inspect the project baseline before initializing anything.
 
 ## Progressive disclosure
 
@@ -19,6 +19,8 @@ Use when orienting a new or resumed agent with bounded Focusa identity, Agent Ca
 - new agent session
 - resume after context loss
 - unknown Focusa capabilities
+- new assignment in an existing project
+- Genesis commissioning
 
 ## Non-trigger examples
 
@@ -64,7 +66,7 @@ A rejected operation is not a stopped mission. Diagnose its exact cause, select 
 
 ## Routing metadata
 
-- prerequisites: verified ScopeRef/ProjectRootKey + WorkstreamId + ContinuityId and applicable AttachmentKey; project/cwd selection alone is not attachment
+- prerequisites: Start with operator intent and a project candidate; a pre-existing Workpoint or native attachment is not required to inspect commissioning inputs.
 - use_instead_when: use the narrower owner in `docs/contracts/65-focusa-skill-ownership-manifest.json`
 - next_skills: `focusa-workpoint`, `focusa-evidence-outcomes`, `focusa-metacognition`
 - failure_handoff: `focusa-troubleshooting`

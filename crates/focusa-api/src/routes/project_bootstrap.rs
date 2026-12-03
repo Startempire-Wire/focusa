@@ -322,12 +322,12 @@ async fn apply(
         confirm: Some(false),
         ..ProjectGenesisRequest::default()
     };
-    let Json(staged) = project_genesis::start(State(state.clone()), Json(genesis.clone())).await?;
+    let Json(staged) =
+        project_genesis::start_locked(state.clone(), &root, genesis.clone(), &_lock).await?;
     let genesis_packet = if staged["status"] == "staged" {
         let mut commit = genesis;
         commit.confirm = Some(true);
-        let Json(ready) =
-            project_genesis::commit(State(state), HeaderMap::new(), Json(commit)).await?;
+        let Json(ready) = project_genesis::commit_locked(state, &root, commit, &_lock).await?;
         ready
     } else {
         staged

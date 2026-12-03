@@ -87174,11 +87174,11 @@
         "snippet": "After compact/resume/overflow: fetch WorkpointResumePacket and continue from it.",
         "guidelines": [
           "Use immediately after compaction or session resume before choosing next work.",
-          "If not_found, create a checkpoint before continuing important work.",
+          "If missing or unreadable, inspect the original attachment without replacing the assignment.",
           "If canonical=false, state degraded status and avoid treating it as canonical truth."
         ]
       },
-      "descriptor_digest": "sha256:cb8036174f7e44984654236083aa5624db1ae81b70ee2d3f02e715ce2e026bd5"
+      "descriptor_digest": "sha256:8fda0f5cc67b128e4bf5a8bb857d8b15ac4ca22e05b1068e23caab82d8edf02a"
     },
     {
       "schema": "focusa.agent_capability_descriptor.v2",
@@ -87694,5 +87694,5 @@
       "descriptor_digest": "sha256:5e954f714a7dd1eb550e556057359e276248034c86801b60d003e4593769332b"
     }
   ],
-  "registry_digest": "sha256:2f7561f197cc34fb3a11914c8e75075751405d676466c1bc81b2b0c4c7c53d6c"
+  "registry_digest": "sha256:e347166665e6b50e33148da6c0dab5482f6c4ee134a21b7bdd8a583eff381504"
 }

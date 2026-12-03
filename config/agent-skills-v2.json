@@ -4,11 +4,13 @@
   "skills": [
     {
       "name": "focusa-agent-bootstrap",
-      "description": "Use when orienting a new or resumed agent with bounded Focusa identity, Agent Card, progressive tool discovery, preload, Workpoint, and Trajectory context.",
+      "description": "Use for a new assignment, Genesis commissioning, missing first Workpoint, or orientation after context loss. Inspect the project baseline before initializing anything.",
       "triggers": [
         "new agent session",
         "resume after context loss",
-        "unknown Focusa capabilities"
+        "unknown Focusa capabilities",
+        "new assignment in an existing project",
+        "Genesis commissioning"
       ],
       "non_triggers": [
         "one already-selected tool call",
@@ -38,7 +40,8 @@
         "Use current instruction forwarding on resume; omit current_ask unless supplying the exact captured operator ask, never a paraphrase.",
         "Build scoped preload/context only as needed; advisory Project Card recommendations do not activate a Workpoint."
       ],
-      "done": "Agent has verified scope, current Workpoint/Trajectory orientation, and only the schemas needed for the next action."
+      "done": "Agent has verified scope, current Workpoint/Trajectory orientation, and only the schemas needed for the next action.",
+      "orientation_inputs": "Start with operator intent and a project candidate; a pre-existing Workpoint or native attachment is not required to inspect commissioning inputs."
     },
     {
       "name": "focusa-tool-discovery",
@@ -72,11 +75,13 @@
     },
     {
       "name": "focusa-project-scope",
-      "description": "Use when project root, continuity, repository, deployment, alias, or cross-project authority may be ambiguous before trusting state or mutating files.",
+      "description": "Use to resolve project identity, linked worktrees, remote workspace bindings, or a Pi launch directory different from the assigned project before adopting saved work.",
       "triggers": [
         "project switch",
         "scope conflict",
-        "cross-project handoff"
+        "cross-project handoff",
+        "linked worktree",
+        "launch directory differs from assigned project"
       ],
       "non_triggers": [
         "verified same-root read-only action"
@@ -97,7 +102,8 @@
         "Resolve ScopeRef/ProjectRootKey, WorkstreamId, ContinuityId and applicable AttachmentKey using installed contracts; project selection is not attachment.",
         "Compare requested, resolved and saved scope before adoption; do not choose the newest unrelated packet or perform global migration to repair one binding.",
         "Preserve other writers; discover and verify the supported scoped reconciliation before resuming the original work."
-      ]
+      ],
+      "orientation_inputs": "Start with the requested project and working location. Resolve their association without assuming cwd, a prior Workpoint or an existing writer."
     },
     {
       "name": "focusa-session-recovery",

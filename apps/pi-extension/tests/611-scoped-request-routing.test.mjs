@@ -5,6 +5,9 @@ import ts from "typescript";
 import { Type } from "@sinclair/typebox";
 import { loadPureSourceModule } from "./helpers/source-section-harness.mjs";
 
+import { loadRegisteredTool } from "./helpers/registered-tool-harness.mjs";
+import { join } from "node:path";
+
 const { verifiedResumeCheckout } = loadPureSourceModule("workpoint-request-binding.ts");
 const source = readFileSync(new URL("../src/tools.ts", import.meta.url), "utf8");
 function section(start, end) {
@@ -105,5 +108,28 @@ test("scoped fetch uses exactly one API version and preserves attachment headers
       assert.equal(result.body.failure_class, "non_json_http_error");
       assert.match(result.body.error, /HTTP 404/);
     }
+  }
+});
+
+// Capture the actual registered tool request; stop at transport, before any
+// daemon response. Query selectors are not a native attachment or a grant.
+test("identity lookup preserves checkout cwd without injecting a primary or stale root", async () => {
+  const parent = process.cwd();
+  const checkout = join(parent, "fixture-linked-checkout");
+  const stale = join(parent, "fixture-unrelated");
+  let observed;
+  const stop = new Error("transport captured");
+  const tool = loadRegisteredTool("focusa_project_identity", {
+    normalizeProjectRoot: value => value || "",
+    resolveCanonicalMarkerProjectRoot: () => parent,
+    getActiveWorkpointPacket: () => ({ project_root: stale }),
+    getSessionFrameKey: () => "synthetic-session",
+    focusaFetchDetailed: async path => { observed = new URL(path, "http://fixture.invalid"); throw stop; },
+  });
+  for (const explicit of [undefined, checkout, parent]) {
+    await assert.rejects(tool.execute("identity-read", {cwd: checkout, project_root: explicit}), err => err === stop);
+    assert.equal(observed.searchParams.get("cwd"), checkout);
+    assert.equal(observed.searchParams.get("project_root"), explicit ?? null);
+    assert.equal(observed.searchParams.get("persisted_project_root"), null);
   }
 });

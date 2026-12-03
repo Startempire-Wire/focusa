@@ -30,7 +30,7 @@ export function toolResult(
   };
 }
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { canonicalDaemonNorthStarReadiness, northStarRecoveryNotice, northStarRecoveryTools } from "./north-star.js";
 import { Type } from "@sinclair/typebox";
 import { createHash } from "crypto";
@@ -5739,11 +5739,9 @@ pi.registerTool({
       const markerProjectRoot = resolveCanonicalMarkerProjectRoot(ambientCwd);
       const requestCwd = p.cwd || (markerProjectRoot ? ambientCwd : getSessionCwd() || process.cwd());
       const requestedProjectRoot = normalizeProjectRoot(p.project_root);
-      const authorityProjectRoot = normalizeProjectRoot(
-        markerProjectRoot && requestedProjectRoot === ambientCwd
-          ? markerProjectRoot
-          : requestedProjectRoot || markerProjectRoot
-      );
+      // Match CLI lookup semantics: a checkout cwd is discovery input. Sending
+      // its marker parent as an explicit root selects the primary checkout.
+      const authorityProjectRoot = requestedProjectRoot;
       query.set("cwd", requestCwd);
       if (authorityProjectRoot) query.set("project_root", authorityProjectRoot);
       if (getSessionFrameKey()) query.set("pi_session_id", getSessionFrameKey());
@@ -5756,6 +5754,7 @@ pi.registerTool({
       );
       if (
         persistedProjectRoot &&
+        (!p.cwd || p.persisted_project_root || persistedProjectRoot === (markerProjectRoot || ambientCwd)) &&
         (!authorityProjectRoot || persistedProjectRoot === authorityProjectRoot)
       ) {
         query.set("persisted_project_root", persistedProjectRoot);
@@ -9504,10 +9503,10 @@ pi.registerTool({
     }),
     promptGuidelines: [
       "Use immediately after compaction or session resume before choosing next work.",
-      "If not_found, create a checkpoint before continuing important work.",
+      "If missing or unreadable, inspect the original attachment without replacing the assignment.",
       "If canonical=false, state degraded status and avoid treating it as canonical truth.",
     ],
-    async execute(_id, params) {
+    async execute(_id, params): Promise<AgentToolResult<Record<string, unknown>>> {
       const p = params as {
         workpoint_id?: string;
         continuity_id?: string;
@@ -9516,9 +9515,8 @@ pi.registerTool({
         project_root?: string;
         current_ask?: string;
       };
-      const projectRoot = await resolveFocusaToolProjectRoot(p.project_root);
-      const projectRootGate = projectRootConfirmationGate(projectRoot, p.project_root);
-      if (projectRootGate) return projectRootGate;
+      const checkout = verifiedResumeCheckout(getAttachmentRuntime());
+      const projectRoot = normalizeProjectRoot(p.project_root || checkout?.projectRoot);
       if (!isProjectRootAuthoritySafe(projectRoot)) {
         const reason = projectRootAuthorityFailure(projectRoot) || "unsafe_project_root";
         return {
@@ -9538,9 +9536,22 @@ pi.registerTool({
           },
         };
       }
-      const requestContinuityId = p.continuity_id || ensureContinuityId(projectRoot);
+      const requestContinuityId = p.continuity_id || getAttachmentRuntime().continuityId;
       const evaluatedAsk = p.current_ask || getAttachmentRuntime().currentAsk?.text || "";
       const requestBinding = captureResumeRequest(getAttachmentRuntime(), evaluatedAsk);
+      const caller = currentAttachmentKey();
+      if (!caller || caller.workstream.root_scope.scope_kind !== "project" ||
+          normalizeProjectRoot(caller.workstream.root_scope.root_path) !== projectRoot ||
+          caller.workstream.continuity_id !== requestContinuityId || caller.session_id !== requestBinding.sessionId ||
+          !checkout || checkout.projectRoot !== projectRoot || !requestContinuityId ||
+          requestContinuityId !== requestBinding.continuityId || !requestBinding.sessionId ||
+          (p.session_id && p.session_id !== requestBinding.sessionId)) {
+        return {
+          content: [{ type: "text", text: "Native resume has no matching verified attachment. The assignment was not changed; inspect the saved scope separately." }],
+          details: { ok: false, status: "blocked", canonical: false, failure_class: "scope_mismatch",
+            action_authority_for_current_ask: false, next_tools: ["focusa_project_verify"] },
+        };
+      }
       const payload = {
         workpoint_id: p.workpoint_id,
         mode: p.mode || "compact_prompt",
@@ -9550,13 +9561,11 @@ pi.registerTool({
         working_subpath_id: requestBinding.workingSubpathId,
         current_ask: evaluatedAsk,
         session_identity: await buildFocusaSessionIdentity(projectRoot, "session_switch", {
-          continuityId: p.continuity_id,
-          sessionId: p.session_id,
+          continuityId: requestContinuityId,
+          sessionId: requestBinding.sessionId,
         }),
       };
-      const checkoutReady = !requestBinding.bindingDecision ||
-        (requestBinding.workingSubpathId &&
-          payload.session_identity.working_subpath_id === requestBinding.workingSubpathId);
+      const checkoutReady = currentAttachmentKey() === caller && payload.session_identity.working_subpath_id === checkout.id;
       const res = checkoutReady && isResumeRequestCurrent(requestBinding, getAttachmentRuntime())
         ? await readResumeWithPrimaryCompatibility(requestBinding, getAttachmentRuntime, payload,
             body => focusaFetchDetailed("/workpoint/resume", { method: "POST", body: JSON.stringify(body) }),
@@ -9582,59 +9591,15 @@ pi.registerTool({
         payload.continuity_id,
         "workpoint_resume"
       );
-      if (!res.ok && res.body?.failure_class === "hot_path_timeout") {
-        const fallback = stampWorkpointPacketForCurrentPiSession({
-          ...(getActiveWorkpointPacket() || {}),
-          status: "timeout_preserved",
-          canonical: false,
-          degraded: true,
-          failure_class: "hot_path_timeout",
-          project_root: projectRoot,
-          continuity_id: payload.continuity_id,
-          session_id: payload.session_id,
-          mission:
-            getActiveWorkpointPacket()?.mission ||
-            getActiveWorkpointSummary() ||
-            "Workpoint resume timed out before a canonical packet was returned",
-          next_slice:
-            getActiveWorkpointPacket()?.next_slice ||
-            "Retry focusa_workpoint_resume after focusa_tool_doctor/resource_mode, or create a fresh focusa_workpoint_checkpoint from current operator/repo context.",
-          preserved_at: new Date().toISOString(),
-          next_step_hint:
-            "Retry focusa_workpoint_resume after focusa_tool_doctor/resource_mode; if no canonical packet exists, checkpoint the current mission before treating state as canonical.",
-        });
-        setActiveWorkpointPacket(fallback);
-        setActiveWorkpointSummary(
-          `${String(fallback.mission || "Workpoint resume")} (noncanonical timeout fallback)`
-        );
-        getAttachmentRuntime().lastWorkpointUpdate = Date.now();
-        try {
-          getAttachmentRuntime().pi?.appendEntry("focusa-workpoint-timeout-fallback", fallback);
-        } catch {
-          /* best effort */
-        }
-        persistState();
+      if (!res.ok || !requestVerdict.accepted || rejected) {
         return {
-          content: [{ type: "text", text: timeoutPreservedText("workpoint resume", "local fallback") }],
-          details: {
-            ok: false,
-            status: "timeout_preserved",
-            endpoint: "/workpoint/resume",
-            canonical: false,
-            degraded: true,
-            failure_class: "hot_path_timeout",
-            fallback_packet: compactFallbackPacket(fallback),
-            scope_recovery_context: compactApiEcho(recovery?.details || null),
-            request: compactApiEcho(payload),
-            response: compactApiEcho(res.body),
-            next_tools: [
-              "focusa_tool_doctor",
-              "focusa_resource_mode",
-              "focusa_workpoint_resume",
-              "focusa_traverse",
-            ],
-          },
-        } as any;
+          content: [{ type: "text", text: "Resume could not verify this attachment. The prior assignment was not changed." }],
+          details: { ok: false, status: "advisory", canonical: false, advisory: true,
+            scope_conflict_reason: !res.ok ? "resume_transport_failed" : requestVerdict.reason,
+            matches_current_ask_scope: false,
+            failure_class: res.body?.failure_class || (!res.ok ? "resume_transport_failed" : requestVerdict.reason),
+            action_authority_for_current_ask: false, next_tools: ["focusa_project_verify", "focusa_tool_doctor"] },
+        };
       }
       const text =
         res.ok && !rejected
@@ -9647,7 +9612,7 @@ pi.registerTool({
           : rejected
             ? [
                 `workpoint resume rejected: project_root mismatch (saved scope ≠ current scope).`,
-                `safe_recovery: run focusa_project_verify project_root=<current> then focusa_workpoint_checkpoint in the current project; do NOT retry unchanged.`,
+                `safe_recovery: verify the original attachment without changing the saved assignment; do NOT retry unchanged.`,
                 `action_authority_for_current_ask=false; no executable next step until scope verified.`,
                 recovery?.text || "",
               ]
@@ -9661,8 +9626,8 @@ pi.registerTool({
                 .join("\n");
       const v2 = res.body?.resume_packet_v2 || null;
       const canonical = res.body?.canonical === true;
-      let actionAuthority = res.ok && requestVerdict.accepted;
-      let matchesCurrentAskScope = actionAuthority;
+      let actionAuthority: boolean = res.ok && requestVerdict.accepted;
+      let matchesCurrentAskScope: boolean = actionAuthority;
       let scopeConflictReason = !res.ok
         ? "resume_transport_failed"
         : requestVerdict.accepted
@@ -9702,11 +9667,10 @@ pi.registerTool({
             project_root: projectRoot,
             continuity_id: payload.continuity_id,
             safe_next_action:
-              "verify/rebind the current operator-indicated project, then checkpoint/resume a Workpoint in that corrected scope before file/API action",
+              "verify the native attachment and read the original assignment; do not replace it",
             next_tools: [
               "focusa_project_verify",
               "focusa_project_identity",
-              "focusa_workpoint_checkpoint",
               "focusa_workpoint_resume",
             ],
             do_not_use: [
@@ -9729,11 +9693,10 @@ pi.registerTool({
               project_root: projectRoot,
               continuity_id: payload.continuity_id,
               safe_next_action:
-                "create a fresh focusa_workpoint_checkpoint from the current operator ask, project root, target objects, verified evidence, blockers, and exact next action before treating continuation state as canonical",
+                "inspect the original assignment and verify the attachment; an unreadable packet is not permission to replace it",
               next_tools: [
                 "focusa_project_identity",
                 "focusa_trajectory_view",
-                "focusa_workpoint_checkpoint",
                 "focusa_workpoint_resume",
               ],
               do_not_use: [

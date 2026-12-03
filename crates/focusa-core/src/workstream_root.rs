@@ -158,7 +158,7 @@ pub fn load_workstream(conn: &Connection, workstream_id: &str) -> Result<Option<
             |row| row.get(0),
         )
         .optional()?;
-    Ok(raw.and_then(|text| serde_json::from_str(&text).ok()))
+    Ok(raw.map(|text| serde_json::from_str(&text)).transpose()?)
 }
 
 pub fn list_workstreams(conn: &Connection) -> Result<Vec<WorkstreamRoot>> {
@@ -169,9 +169,9 @@ pub fn list_workstreams(conn: &Connection) -> Result<Vec<WorkstreamRoot>> {
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows
-        .into_iter()
-        .filter_map(|raw| serde_json::from_str(&raw).ok())
-        .collect())
+        .iter()
+        .map(|raw| serde_json::from_str(raw))
+        .collect::<serde_json::Result<_>>()?)
 }
 
 /// Invariant 1 enforcement helper: every state mutation must name a
@@ -187,19 +187,73 @@ pub fn resolve_workstream_for_scope(
     project_root: &str,
     continuity_id: &str,
 ) -> Result<Option<WorkstreamRoot>> {
-    ensure_schema(conn)?;
-    let mut statement = conn.prepare(
-        "SELECT root_json FROM workstream_roots
-         WHERE canonical_root = ?1 AND continuity_id = ?2
-         ORDER BY updated_at DESC LIMIT 1",
+    // Recovery may inspect a legacy ledger through a read-only connection.
+    // Absence is distinct from a malformed table or a failed read.
+    let registered: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'workstream_roots')",
+        [],
+        |row| row.get(0),
     )?;
-    let raw: Option<String> = statement
-        .query_row(
-            rusqlite::params![project_root.trim_end_matches('/'), continuity_id],
-            |row| row.get(0),
+    if !registered {
+        return Ok(None);
+    }
+    let root = project_root.trim_end_matches('/');
+    let mut statement = conn.prepare(
+        "SELECT workstream_id, root_json, state FROM workstream_roots
+         WHERE canonical_root = ?1 AND continuity_id = ?2 LIMIT 2",
+    )?;
+    let mut rows = statement.query(rusqlite::params![root, continuity_id])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let id: String = row.get(0)?;
+    let raw: String = row.get(1)?;
+    let indexed_state: String = row.get(2)?;
+    let record: WorkstreamRoot = serde_json::from_str(&raw)?;
+    if rows.next()?.is_some() {
+        return Err(anyhow!("ambiguous Workstream association"));
+    }
+    if record.schema != WORKSTREAM_SCHEMA
+        || record.workstream_id != id
+        || record.root_scope.canonical_root != root
+        || record.continuity.continuity_id != continuity_id
+    {
+        return Err(anyhow!("Workstream identity differs from indexed scope"));
+    }
+    if serde_json::from_str::<WorkstreamState>(&indexed_state)? != record.state {
+        return Err(anyhow!("Workstream state differs from indexed state"));
+    }
+    Ok(Some(record))
+}
+
+/// Read-only commissioning precondition. A match identifies the existing
+/// local assignment, not the caller or permission to attach to it.
+pub fn existing_commissioning_target(
+    conn: &Connection,
+    project_root: &str,
+    continuity_id: &str,
+    workstream_id: &str,
+) -> Result<WorkstreamRoot> {
+    if [project_root, continuity_id, workstream_id]
+        .iter()
+        .any(|value| value.trim().is_empty())
+    {
+        return Err(anyhow!("missing commissioning target identity"));
+    }
+    let target = resolve_workstream_for_scope(conn, project_root, continuity_id)?
+        .ok_or_else(|| anyhow!("commissioning requires an existing Workstream"))?;
+    if target.workstream_id != workstream_id
+        || target.state != WorkstreamState::Active
+        || target.root_scope.scope_kind != "project"
+        || target.root_scope.remote_binding_id.is_some()
+        || !matches!(
+            target.root_scope.working_subpath.as_deref(),
+            None | Some("primary")
         )
-        .optional()?;
-    Ok(raw.and_then(|text| serde_json::from_str(&text).ok()))
+    {
+        return Err(anyhow!("not the requested active local Workstream"));
+    }
+    Ok(target)
 }
 
 /// Partition path resolver (docs/164): state/evidence/compaction roots are
@@ -297,6 +351,42 @@ mod tests {
     }
 
     #[test]
+    fn commissioning_target_is_exact_active_and_read_only() {
+        let db = conn();
+        let dir = std::env::temp_dir().join("commissioning-target-fixture");
+        let path = dir.to_str().unwrap();
+        let mut target = root("assignment-a", "continuity-a", path);
+        target.root_scope.scope_kind = "project".into();
+        upsert_workstream(&db, &target).unwrap();
+        db.execute_batch("PRAGMA query_only = ON").unwrap();
+        let lookup = |continuity, id| existing_commissioning_target(&db, path, continuity, id);
+        assert_eq!(lookup("continuity-a", "assignment-a").unwrap(), target);
+        assert!(lookup("continuity-a", "assignment-b").is_err());
+        assert!(lookup("continuity-b", "assignment-a").is_err());
+        db.execute_batch("PRAGMA query_only = OFF").unwrap();
+        target.state = WorkstreamState::Suspended;
+        upsert_workstream(&db, &target).unwrap();
+        assert!(lookup("continuity-a", "assignment-a").is_err());
+    }
+
+    #[test]
+    fn scope_lookup_never_initializes_a_legacy_ledger() {
+        let db = conn();
+        db.execute_batch("PRAGMA query_only = ON").unwrap();
+        let dir = std::env::temp_dir().join("lookup-only-fixture");
+        let root = dir.to_str().unwrap();
+        assert!(
+            resolve_workstream_for_scope(&db, root, "fixture")
+                .unwrap()
+                .is_none()
+        );
+        let objects: u64 = db
+            .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(objects, 0);
+    }
+
+    #[test]
     fn upsert_load_list_round_trip() {
         let conn = conn();
         let (created, _) = upsert_workstream(&conn, &root("ws1", "ptm-main", "/root/ws1")).unwrap();
@@ -343,6 +433,27 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn malformed_or_ambiguous_associations_are_not_absence() {
+        let conn = conn();
+        let path = crate::test_support::absolute_path("shared-workstream-root");
+        let path = path.to_str().unwrap();
+        for id in ["first", "second"] {
+            upsert_workstream(&conn, &root(id, "shared", path)).unwrap();
+        }
+        assert!(resolve_workstream_for_scope(&conn, path, "shared").is_err());
+        conn.execute(
+            "DELETE FROM workstream_roots WHERE workstream_id='first'",
+            [],
+        )
+        .unwrap();
+        conn.execute("UPDATE workstream_roots SET root_json='{'", [])
+            .unwrap();
+        assert!(resolve_workstream_for_scope(&conn, path, "shared").is_err());
+        assert!(load_workstream(&conn, "second").is_err());
+        assert!(list_workstreams(&conn).is_err());
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! Scope format: <domain>:<action>.
 //! Bearer auth: Authorization: Bearer <token>.
 
+pub mod commission;
 use crate::types::*;
 use chrono::Utc;
 use uuid::Uuid;
