@@ -7,7 +7,11 @@ const parent = '/home/fixture/project';
 const linked = '/home/fixture/project-pr';
 const session = 'native-session';
 const continuity = 'existing-continuity';
-const normalizeProjectRoot = value => String(value || '').trim().replace(/\\/+$/, '');
+const normalizeProjectRoot = value => {
+  let root = String(value || '').trim();
+  while (root.length > 1 && root.endsWith('/')) root = root.slice(0, -1);
+  return root;
+};
 
 function fixture({ primary = false, remote = false, marker = parent, wrongReply = false, switchDuringRead = false } = {}) {
   const worktree = primary ? parent : linked;
