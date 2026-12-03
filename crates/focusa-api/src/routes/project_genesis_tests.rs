@@ -178,16 +178,26 @@ fn confirmed_same_continuity_reconciliation_does_not_reuse_stale_ready_packet() 
     let (mut marker, mut packet) = write_genesis_status_fixture(&root);
     marker["genesis_binding"]["continuity_id"] = json!(request.continuity_id);
     packet["authority"]["continuity_id"] = json!(request.continuity_id);
-    packet["idempotency_key"] = json!("old-transaction");
+    let mut original = request.clone();
+    original.idempotency_key = "old-transaction".into();
+    let digest = request_digest(&root, &original);
+    marker["genesis_binding"]["operation_input_digest"] = json!(digest);
+    packet["operation_input_digest"] = json!(digest);
+    packet["idempotency_key"] = json!(original.idempotency_key);
     write_json_atomic(&root.join(".focusa-project.json"), &marker).unwrap();
     write_json_atomic(&packet_path(&root), &packet).unwrap();
-    assert!(existing_readiness_gate(&root, &request).unwrap().is_some());
+    assert!(existing_readiness_gate(&root, &request).is_err());
     request.takeover = Some(true);
-    assert!(existing_readiness_gate(&root, &request).unwrap().is_some());
+    assert!(existing_readiness_gate(&root, &request).is_err());
     request.confirm = Some(true);
     assert!(existing_readiness_gate(&root, &request).unwrap().is_none());
-    request.idempotency_key = "old-transaction".into();
-    assert!(existing_readiness_gate(&root, &request).unwrap().is_some());
+    request.idempotency_key = original.idempotency_key;
+    assert_eq!(
+        existing_readiness_gate(&root, &request).unwrap(),
+        Some(packet.clone())
+    );
+    request.hlt = Some("changed semantic input".into());
+    assert!(existing_readiness_gate(&root, &request).is_err());
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -314,6 +324,9 @@ async fn resume_checks_marker_commit_point_before_reusing_ready_packet() {
         "status":"ready", "continuity_id":req.continuity_id,
         "workpoint_id":"synthetic-workpoint", "receipt_id":"synthetic-receipt", "trajectory_id":"synthetic-trajectory"
     });
+    let digest = request_digest(&root, &req);
+    marker["genesis_binding"]["operation_input_digest"] = json!(digest);
+    ready["operation_input_digest"] = json!(digest);
     write_json_atomic(&marker_path, &marker).unwrap();
     write_json_atomic(&packet_path(&root), &ready).unwrap();
     let before = std::fs::read(packet_path(&root)).unwrap();

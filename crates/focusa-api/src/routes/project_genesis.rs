@@ -79,6 +79,19 @@ async fn enrich_from_existing_trajectory(
     Some(record.long_term_goal.clone())
 }
 
+// Hash the typed request before optional trajectory enrichment. Confirmation
+// controls the transition, not the semantic operation. Unknown legacy inputs
+// are inspectable history, not evidence of an exact replay.
+fn request_digest(root: &Path, req: &ProjectGenesisRequest) -> String {
+    let mut normalized = req.clone();
+    normalized.project_root = root.to_string_lossy().into_owned();
+    normalized.confirm = None;
+    normalized.takeover = None;
+    let bytes =
+        serde_json::to_vec(&normalized).expect("Genesis request has only JSON-compatible fields");
+    format!("genesis-input:v1:{:x}", Sha256::digest(bytes))
+}
+
 fn committed_publication_matches(binding: &Value, packet: &Value) -> bool {
     let references_match = [
         (&binding["workpoint_id"], &packet["first_workpoint"]["workpoint_id"]),
@@ -150,13 +163,25 @@ fn existing_readiness_gate(
         return Ok(None);
     }
     if same_continuity {
-        return packet.map(Some).ok_or_else(|| {
+        let packet = packet.ok_or_else(|| {
             reject(
                 StatusCode::CONFLICT,
                 "genesis_ready_packet_missing",
                 "ready marker lacks its ready journal; reconcile before continuing",
             )
-        });
+        })?;
+        let digest = request_digest(root, req);
+        if !replay
+            || packet["operation_input_digest"].as_str() != Some(digest.as_str())
+            || binding["operation_input_digest"].as_str() != Some(digest.as_str())
+        {
+            return Err(reject(
+                StatusCode::CONFLICT,
+                "genesis_replay_unverified",
+                "no committed receipt for this exact operation and input",
+            ));
+        }
+        return Ok(Some(packet));
     }
     if req.takeover == Some(true) {
         return Err(reject(
@@ -210,8 +235,10 @@ pub(super) async fn start_locked(
     if let Some(packet) = existing_readiness_gate(&root, &req)? {
         return Ok(Json(packet));
     }
+    let digest = request_digest(root, &req);
     let existing_hlt = enrich_from_existing_trajectory(&state, &root, &mut req).await;
-    let packet = build_staged_packet(&root, &req, existing_hlt);
+    let mut packet = build_staged_packet(&root, &req, existing_hlt);
+    packet["operation_input_digest"] = json!(digest);
     write_json_atomic(&packet_path(&root), &packet).map_err(|error| {
         reject(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -282,8 +309,10 @@ pub(super) async fn commit_locked(
     if let Some(packet) = existing_readiness_gate(&root, &req)? {
         return Ok(Json(packet));
     }
+    let digest = request_digest(root, &req);
     let existing_hlt = enrich_from_existing_trajectory(&state, &root, &mut req).await;
     let mut packet = build_staged_packet(&root, &req, existing_hlt);
+    packet["operation_input_digest"] = json!(digest);
     if packet["status"] != "staged" {
         write_json_atomic(&packet_path(&root), &packet).map_err(|error| {
             reject(
@@ -345,7 +374,7 @@ pub(super) async fn commit_locked(
             "cannot verify project marker",
         )
     })?;
-    marker["genesis_binding"] = json!({"schema": GENESIS_SCHEMA, "status": "ready", "trajectory_id": trajectory_id, "workpoint_id": workpoint_id, "receipt_id": packet["readiness_receipt"]["receipt_id"], "continuity_id": req.continuity_id});
+    marker["genesis_binding"] = json!({"schema": GENESIS_SCHEMA, "operation_input_digest": digest, "status": "ready", "trajectory_id": trajectory_id, "workpoint_id": workpoint_id, "receipt_id": packet["readiness_receipt"]["receipt_id"], "continuity_id": req.continuity_id});
     write_json_atomic(&marker_path, &marker).map_err(|error| {
         reject(
             StatusCode::INTERNAL_SERVER_ERROR,
