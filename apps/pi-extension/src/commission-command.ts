@@ -21,7 +21,7 @@ export function registerCommissionCommand(pi: ExtensionAPI) {
         for (const field of ['project_root','continuity_id','workstream_id','workpoint_id','actor_id','grant_id']) if (typeof t?.[field] !== 'string' || !t[field].trim()) throw new Error('Incomplete explicit target');
         if (t.working_subpath_id !== 'primary') throw new Error('Only primary is supported');
         const attachment = makeAttachmentKey({projectRoot:t.project_root,continuityId:t.continuity_id,sessionId:session,instanceId:original.instance_id,attachmentId:original.attachment_id});
-        const target = { attachment, working_subpath_id:'primary', workstream_id:t.workstream_id, workpoint_id:t.workpoint_id, actor_id:t.actor_id, grant_id:t.grant_id };
+        const target = { attachment, working_subpath_id:'primary', workstream_id:t.workstream_id, workpoint_id:t.workpoint_id, actor_id:t.actor_id, grant_id:t.grant_id, ...(t.recovery === undefined ? {} : { recovery: { original_receipt:t.recovery.original_receipt, prior_grant_id:t.recovery.prior_grant_id } }) };
         const signer = beginCommissionPossession(ctx.sessionManager);
         pending.set(session,{target,signer,submitted:false});
         ctx.ui.notify(JSON.stringify({target,session_public_key:signer.publicKey}), 'info');

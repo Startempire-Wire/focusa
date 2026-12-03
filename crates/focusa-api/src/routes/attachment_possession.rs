@@ -25,6 +25,16 @@ pub(super) fn issue(
             && target.actor_id.starts_with("principal:device:"),
         "separate authenticated operator and paired recipient required"
     );
+    issue_checked(db, &operator.principal.principal_id, target, key, now)
+}
+
+pub(super) fn issue_checked(
+    db: &Connection,
+    issuer: &str,
+    target: &CommissionTarget,
+    key: [u8; 32],
+    now: i64,
+) -> Result<String> {
     target.attachment.validate()?;
     ensure!(
         !target.grant_id.trim().is_empty() && !VerifyingKey::from_bytes(&key)?.is_weak(),
@@ -39,7 +49,7 @@ pub(super) fn issue(
         params![
             target.grant_id,
             serde_json::to_string(target)?,
-            operator.principal.principal_id,
+            issuer,
             key.as_slice(),
             challenge,
             now + 120
@@ -55,8 +65,8 @@ pub(super) fn revoke(db: &Connection, operator: &ApiRequestPrincipal, grant: &st
     );
     ensure!(
         db.execute(
-            "UPDATE attachment_possession_v1 SET state='revoked' WHERE grant_id=?1 AND issuer=?2",
-            params![grant, operator.principal.principal_id]
+            "UPDATE attachment_possession_v1 SET state='revoked' WHERE grant_id=?1",
+            params![grant]
         )? == 1,
         "unknown grant"
     );
@@ -76,9 +86,28 @@ pub(super) fn read_receipt(
         &format!("focusa:interactive-readback:v1:{challenge}"),
         signature,
     )?;
-    Ok((uuid::Uuid::parse_str(&receipt)?, state == "revoked"))
+    Ok((
+        uuid::Uuid::parse_str(&receipt)?,
+        state == "revoked" || !issuer_active(db, &target.grant_id, chrono::Utc::now().timestamp())?,
+    ))
 }
 
+fn issuer_active(db: &Connection, grant: &str, now: i64) -> Result<bool> {
+    let issuer: String = db.query_row(
+        "SELECT issuer FROM attachment_possession_v1 WHERE grant_id=?1",
+        [grant],
+        |r| r.get(0),
+    )?;
+    if !issuer.starts_with("commission-spent:") {
+        return Ok(true);
+    }
+    let expiry: i64 = issuer
+        .split(':')
+        .nth(1)
+        .ok_or_else(|| anyhow::anyhow!("invalid issuer"))?
+        .parse()?;
+    Ok(expiry>now && db.query_row("SELECT EXISTS(SELECT 1 FROM device_tokens WHERE commission_once=?1 AND unixepoch(expires_at)>?2)",params![issuer,now],|r|r.get::<_,bool>(0))?)
+}
 fn exact_actor(actor: &ApiRequestPrincipal, target: &CommissionTarget) -> Result<()> {
     ensure!(
         actor.source == ApiPrincipalSource::PairedDevice
@@ -98,6 +127,10 @@ pub(super) fn consume(
 ) -> Result<()> {
     exact_actor(actor, target)?;
     let (key,challenge):(Vec<u8>,String)=tx.query_row("SELECT key,challenge FROM attachment_possession_v1 WHERE grant_id=?1 AND target=?2 AND expires>?3 AND state='pending'",params![target.grant_id,serde_json::to_string(target)?,now],|row|Ok((row.get(0)?,row.get(1)?)))?;
+    ensure!(
+        issuer_active(tx, &target.grant_id, now)?,
+        "delegation expired or revoked"
+    );
     verify_signature(key, &challenge, signature)?;
     ensure!(tx.execute("UPDATE attachment_possession_v1 SET state='spent' WHERE grant_id=?1 AND state='pending'",[&target.grant_id])? == 1,"challenge no longer pending");
     Ok(())

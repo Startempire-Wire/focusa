@@ -45,6 +45,7 @@ fn commission_challenge_requires_distinct_grant_and_current_native_key() {
         working_subpath_id: "primary".into(),
         actor_id: device.principal.principal_id.clone(),
         grant_id: "one".into(),
+        recovery: None,
     };
     let signer = SigningKey::from_bytes(&[7; 32]);
     let key = signer.verifying_key().to_bytes();
@@ -72,6 +73,62 @@ fn commission_challenge_requires_distinct_grant_and_current_native_key() {
         (id, false)
     );
     let mut db = Connection::open(&path).unwrap();
+    let old = serde_json::to_string(&target).unwrap();
+    target.grant_id = "rotation".into();
+    target.attachment.instance_id = "fresh-process".into();
+    target.recovery = Some(super::super::commission::RecoveryGeneration {
+        original_receipt: id,
+        prior_grant_id: "one".into(),
+    });
+    let replacement = SigningKey::from_bytes(&[9; 32]);
+    let fresh = issue(
+        &db,
+        &operator,
+        &target,
+        replacement.verifying_key().to_bytes(),
+        12,
+    )
+    .unwrap();
+    let tx = db.transaction().unwrap();
+    assert!(
+        consume(
+            &tx,
+            &device,
+            &target,
+            &signer.sign(fresh.as_bytes()).to_bytes(),
+            13
+        )
+        .is_err()
+    );
+    consume(
+        &tx,
+        &device,
+        &target,
+        &replacement.sign(fresh.as_bytes()).to_bytes(),
+        13,
+    )
+    .unwrap();
+    assert_eq!(
+        super::super::commission::persist_receipt(&tx, &target).unwrap(),
+        id
+    );
+    tx.commit().unwrap();
+    let prior: CommissionTarget = serde_json::from_str(&old).unwrap();
+    assert!(read_receipt(&ro, &device, &prior, &proof).is_err());
+    let proof = replacement
+        .sign(format!("focusa:interactive-readback:v1:{fresh}").as_bytes())
+        .to_bytes();
+    assert_eq!(
+        read_receipt(&ro, &device, &target, &proof).unwrap(),
+        (id, false)
+    );
+    assert_eq!(
+        ro.query_row("SELECT count(*) FROM attachment_commission_v1", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap(),
+        1
+    );
     revoke(&db, &operator, &target.grant_id).unwrap();
     assert_eq!(
         read_receipt(&ro, &device, &target, &proof).unwrap(),

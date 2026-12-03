@@ -48,17 +48,114 @@ async fn approve(
     if !r.confirm {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let challenge = possession::issue(
-        &db(&s)?,
-        &actor,
-        &r.target,
-        r.session_public_key,
-        chrono::Utc::now().timestamp(),
-    )
-    .map_err(|_| StatusCode::FORBIDDEN)?;
+    let now = chrono::Utc::now().timestamp();
+    let mut conn = db(&s)?;
+    let challenge =
+        if actor.source == crate::middleware::principal::ApiPrincipalSource::PairedDevice {
+            let delegate = actor
+                .principal
+                .principal_id
+                .strip_prefix("principal:device:")
+                .ok_or(StatusCode::FORBIDDEN)?;
+            let bearer = h
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.strip_prefix("Bearer "))
+                .ok_or(StatusCode::FORBIDDEN)?;
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            let issuer = focusa_core::permissions::commission::redeem(
+                &tx,
+                bearer,
+                delegate,
+                &r.target.grant_id,
+                &digest(&r.target)?,
+                &r.target.actor_id,
+                now,
+            )
+            .map_err(|_| StatusCode::FORBIDDEN)?;
+            let challenge =
+                possession::issue_checked(&tx, &issuer, &r.target, r.session_public_key, now)
+                    .map_err(|_| StatusCode::FORBIDDEN)?;
+            tx.commit().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            challenge
+        } else {
+            possession::issue(&conn, &actor, &r.target, r.session_public_key, now)
+                .map_err(|_| StatusCode::FORBIDDEN)?
+        };
     Ok(Json(
         json!({"challenge":challenge,"execution_admission":false}),
     ))
+}
+fn digest(target: &CommissionTarget) -> Result<String, StatusCode> {
+    use sha2::{Digest, Sha256};
+    Ok(hex::encode(Sha256::digest(
+        serde_json::to_vec(target).map_err(|_| StatusCode::BAD_REQUEST)?,
+    )))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Delegate {
+    target: CommissionTarget,
+    delegate_device_id: String,
+    expires_at: i64,
+    confirm: bool,
+}
+async fn delegate(
+    State(s): State<Arc<AppState>>,
+    h: HeaderMap,
+    Json(r): Json<Delegate>,
+) -> Result<StatusCode, StatusCode> {
+    use focusa_core::permissions::commission::{CommissionDelegation, grant};
+    let a = request_principal(&h)
+        .await
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    if !r.confirm || a.source != crate::middleware::principal::ApiPrincipalSource::AdminToken {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    r.target
+        .attachment
+        .validate()
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let d = CommissionDelegation {
+        schema: "focusa.permissions.commission.once.v1".into(),
+        target_sha256: digest(&r.target)?,
+        grant_id: r.target.grant_id,
+        recipient: r.target.actor_id,
+        expires_at: r.expires_at,
+    };
+    let mut conn = db(&s)?;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let has_ledger: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='attachment_possession_v1')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if has_ledger
+        && tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM attachment_possession_v1 WHERE grant_id=?1)",
+                [&d.grant_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    {
+        return Err(StatusCode::CONFLICT);
+    }
+    grant(
+        &tx,
+        &r.delegate_device_id,
+        &d,
+        chrono::Utc::now().timestamp(),
+    )
+    .map_err(|_| StatusCode::FORBIDDEN)?;
+    tx.commit().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 async fn revoke(
     State(s): State<Arc<AppState>>,
@@ -68,7 +165,34 @@ async fn revoke(
     let actor = request_principal(&h)
         .await
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    possession::revoke(&db(&s)?, &actor, &r.grant_id).map_err(|_| StatusCode::FORBIDDEN)?;
+    if actor.source != crate::middleware::principal::ApiPrincipalSource::AdminToken {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let mut conn = db(&s)?;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if focusa_core::permissions::commission::revoke_pending(&tx, &r.grant_id)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        == 0
+    {
+        possession::revoke(&tx, &actor, &r.grant_id).map_err(|_| StatusCode::FORBIDDEN)?;
+        let marker: String = tx
+            .query_row(
+                "SELECT issuer FROM attachment_possession_v1 WHERE grant_id=?1",
+                [&r.grant_id],
+                |row| row.get(0),
+            )
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if marker.starts_with("commission-spent:") {
+            tx.execute(
+                "UPDATE device_tokens SET commission_once=NULL WHERE commission_once=?1",
+                [marker],
+            )
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        }
+    }
+    tx.commit().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn accept(
@@ -116,6 +240,7 @@ async fn receipt(
 }
 pub(super) fn router() -> Router<Arc<AppState>> {
     Router::new()
+        .route("/v1/attachments/commission/delegate", post(delegate))
         .route("/v1/attachments/commission/approve", post(approve))
         .route("/v1/attachments/commission/accept", post(accept))
         .route("/v1/attachments/commission/revoke", post(revoke))
