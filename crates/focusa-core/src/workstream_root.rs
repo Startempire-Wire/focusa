@@ -158,7 +158,7 @@ pub fn load_workstream(conn: &Connection, workstream_id: &str) -> Result<Option<
             |row| row.get(0),
         )
         .optional()?;
-    Ok(raw.and_then(|text| serde_json::from_str(&text).ok()))
+    Ok(raw.map(|text| serde_json::from_str(&text)).transpose()?)
 }
 
 pub fn list_workstreams(conn: &Connection) -> Result<Vec<WorkstreamRoot>> {
@@ -169,9 +169,9 @@ pub fn list_workstreams(conn: &Connection) -> Result<Vec<WorkstreamRoot>> {
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows
-        .into_iter()
-        .filter_map(|raw| serde_json::from_str(&raw).ok())
-        .collect())
+        .iter()
+        .map(|raw| serde_json::from_str(raw))
+        .collect::<serde_json::Result<_>>()?)
 }
 
 /// Invariant 1 enforcement helper: every state mutation must name a
@@ -188,18 +188,29 @@ pub fn resolve_workstream_for_scope(
     continuity_id: &str,
 ) -> Result<Option<WorkstreamRoot>> {
     ensure_schema(conn)?;
+    let root = project_root.trim_end_matches('/');
     let mut statement = conn.prepare(
-        "SELECT root_json FROM workstream_roots
-         WHERE canonical_root = ?1 AND continuity_id = ?2
-         ORDER BY updated_at DESC LIMIT 1",
+        "SELECT workstream_id, root_json FROM workstream_roots
+         WHERE canonical_root = ?1 AND continuity_id = ?2 LIMIT 2",
     )?;
-    let raw: Option<String> = statement
-        .query_row(
-            rusqlite::params![project_root.trim_end_matches('/'), continuity_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(raw.and_then(|text| serde_json::from_str(&text).ok()))
+    let mut rows = statement.query(rusqlite::params![root, continuity_id])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let id: String = row.get(0)?;
+    let raw: String = row.get(1)?;
+    let record: WorkstreamRoot = serde_json::from_str(&raw)?;
+    if rows.next()?.is_some() {
+        return Err(anyhow!("ambiguous Workstream association"));
+    }
+    if record.schema != WORKSTREAM_SCHEMA
+        || record.workstream_id != id
+        || record.root_scope.canonical_root != root
+        || record.continuity.continuity_id != continuity_id
+    {
+        return Err(anyhow!("Workstream identity differs from indexed scope"));
+    }
+    Ok(Some(record))
 }
 
 /// Partition path resolver (docs/164): state/evidence/compaction roots are
@@ -343,6 +354,27 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn malformed_or_ambiguous_associations_are_not_absence() {
+        let conn = conn();
+        let path = crate::test_support::absolute_path("shared-workstream-root");
+        let path = path.to_str().unwrap();
+        for id in ["first", "second"] {
+            upsert_workstream(&conn, &root(id, "shared", path)).unwrap();
+        }
+        assert!(resolve_workstream_for_scope(&conn, path, "shared").is_err());
+        conn.execute(
+            "DELETE FROM workstream_roots WHERE workstream_id='first'",
+            [],
+        )
+        .unwrap();
+        conn.execute("UPDATE workstream_roots SET root_json='{'", [])
+            .unwrap();
+        assert!(resolve_workstream_for_scope(&conn, path, "shared").is_err());
+        assert!(load_workstream(&conn, "second").is_err());
+        assert!(list_workstreams(&conn).is_err());
     }
 
     #[test]

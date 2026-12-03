@@ -25,6 +25,8 @@ use std::{
 };
 use uuid::Uuid;
 
+use super::project_bootstrap_journal::lock_transaction;
+use super::project_bootstrap_safety::BootstrapLock;
 use super::project_genesis_support::*;
 #[path = "project_genesis_records.rs"]
 mod records;
@@ -153,7 +155,7 @@ fn existing_readiness_gate(
 
 pub(super) async fn start(
     State(state): State<Arc<AppState>>,
-    Json(mut req): Json<ProjectGenesisRequest>,
+    Json(req): Json<ProjectGenesisRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if clean(Some(&req.continuity_id)).is_none() || clean(Some(&req.idempotency_key)).is_none() {
         return Err(reject(
@@ -163,6 +165,16 @@ pub(super) async fn start(
         ));
     }
     let root = canonical_root(&req.project_root)?;
+    let lock = lock_transaction(&root)?;
+    start_locked(state, &root, req, &lock).await
+}
+
+pub(super) async fn start_locked(
+    state: Arc<AppState>,
+    root: &Path,
+    mut req: ProjectGenesisRequest,
+    _lock: &BootstrapLock,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if let Some(packet) = existing_readiness_gate(&root, &req)? {
         return Ok(Json(packet));
     }
@@ -212,7 +224,7 @@ async fn resume(
 pub(super) async fn commit(
     State(state): State<Arc<AppState>>,
     headers: axum::http::HeaderMap,
-    Json(mut req): Json<ProjectGenesisRequest>,
+    Json(req): Json<ProjectGenesisRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if req.confirm != Some(true) {
         return Err(reject(
@@ -225,6 +237,16 @@ pub(super) async fn commit(
         return remote::commit(&state, &headers, req).await;
     }
     let root = canonical_root(&req.project_root)?;
+    let lock = lock_transaction(&root)?;
+    commit_locked(state, &root, req, &lock).await
+}
+
+pub(super) async fn commit_locked(
+    state: Arc<AppState>,
+    root: &Path,
+    mut req: ProjectGenesisRequest,
+    _lock: &BootstrapLock,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if let Some(packet) = existing_readiness_gate(&root, &req)? {
         return Ok(Json(packet));
     }
