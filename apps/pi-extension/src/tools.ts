@@ -9595,7 +9595,9 @@ pi.registerTool({
         return {
           content: [{ type: "text", text: "Resume could not verify this attachment. The prior assignment was not changed." }],
           details: { ok: false, status: "advisory", canonical: false, advisory: true,
-            failure_class: res.body?.failure_class || requestVerdict.reason,
+            scope_conflict_reason: !res.ok ? "resume_transport_failed" : requestVerdict.reason,
+            matches_current_ask_scope: false,
+            failure_class: res.body?.failure_class || (!res.ok ? "resume_transport_failed" : requestVerdict.reason),
             action_authority_for_current_ask: false, next_tools: ["focusa_project_verify", "focusa_tool_doctor"] },
         };
       }
