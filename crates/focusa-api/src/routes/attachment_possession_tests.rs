@@ -113,6 +113,23 @@ fn commission_challenge_requires_distinct_grant_and_current_native_key() {
         id
     );
     tx.commit().unwrap();
+    // A second fresh process racing from the same prior generation cannot
+    // displace the winner, even with a separately issued valid challenge.
+    let mut stale: CommissionTarget =
+        serde_json::from_str(&serde_json::to_string(&target).unwrap()).unwrap();
+    stale.grant_id = "racing-recovery".into();
+    let challenge = issue(&db, &operator, &stale, key, 14).unwrap();
+    let tx = db.transaction().unwrap();
+    consume(
+        &tx,
+        &device,
+        &stale,
+        &signer.sign(challenge.as_bytes()).to_bytes(),
+        15,
+    )
+    .unwrap();
+    assert!(super::super::commission::persist_receipt(&tx, &stale).is_err());
+    tx.rollback().unwrap();
     let prior: CommissionTarget = serde_json::from_str(&old).unwrap();
     assert!(read_receipt(&ro, &device, &prior, &proof).is_err());
     let proof = replacement
