@@ -3399,13 +3399,23 @@ export async function buildFocusaSessionIdentity(
   if (safe) {
     const query = new URLSearchParams();
     query.set("cwd", cwdForIdentity);
-    // `projectRoot` is normally the ambient Pi cwd, not operator-confirmed
-    // authority. Only a local project marker may promote a canonical root.
-    const markerProjectRoot = resolveCanonicalMarkerProjectRoot(cwdForIdentity);
-    const authorityProjectRoot = markerProjectRoot || projectRoot;
-    if (markerProjectRoot) query.set("project_root", markerProjectRoot);
-    if (sessionId) query.set("pi_session_id", sessionId);
+    // The daemon's discovery start prefers project_root over cwd. Sending the
+    // canonical parent as that selector collapses a verified linked worktree
+    // to primary. Keep the read selector and canonical parent distinct; the
+    // response below must still corroborate the exact parent/worktree/subpath.
+    // Do not turn an ambient cwd or an unverified cached checkout into a grant.
     const remoteContext: any = persistedBody.remote_context || {};
+    const markerProjectRoot = resolveCanonicalMarkerProjectRoot(cwdForIdentity);
+    const boundLocalWorktree = boundCheckout && !boundCheckout.primary && !remoteContext.remote_host
+      ? boundCheckout : null;
+    if (boundLocalWorktree && markerProjectRoot &&
+        normalizeProjectRoot(markerProjectRoot) !== boundLocalWorktree.projectRoot) {
+      return { canonical_scope: false, scope_failure: "working_subpath_not_verified" };
+    }
+    const authorityProjectRoot = boundLocalWorktree?.projectRoot || markerProjectRoot || projectRoot;
+    const lookupProjectRoot = boundLocalWorktree?.root || markerProjectRoot;
+    if (lookupProjectRoot) query.set("project_root", lookupProjectRoot);
+    if (sessionId) query.set("pi_session_id", sessionId);
     if (remoteContext.remote_host) query.set("remote_host", String(remoteContext.remote_host));
     if (remoteContext.remote_user) query.set("remote_user", String(remoteContext.remote_user));
     if (remoteContext.remote_port) query.set("remote_port", String(remoteContext.remote_port));
