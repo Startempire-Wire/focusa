@@ -2,8 +2,8 @@
 
 ## Preconditions
 
-- Verify project identity, exact Workstream/continuity and applicable runtime attachment; root plus continuity alone does not prove canonical cognition.
-- Resume or checkpoint the canonical Workpoint before long/risky work.
+- Start with the requested project and working location. Resolve their association without assuming cwd, a prior Workpoint or an existing writer.
+- Execution still requires a verified assignment, attachment, writer and admitted operation.
 - Confirm current operator steering and mutation approval boundaries.
 - Refresh preferred address, timezone, local time, operator state, goals, constraints, desired pace, and confirmed timeline.
 - Treat cwd and missing markers as weak evidence; inspect legacy project signals before suggesting creation or binding.

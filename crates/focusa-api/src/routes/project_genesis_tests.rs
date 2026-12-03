@@ -401,3 +401,19 @@ fn remote_inventory_planner_uses_owned_export_not_request_tasks() {
     let packet = build_remote_staged_packet(&req, None, graph).unwrap();
     assert_eq!(packet["first_workpoint_candidate"]["id"], "a");
 }
+
+#[test]
+fn foreign_staged_transaction_is_not_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut req = complete_request(root);
+    write_json_atomic(&root.join(".focusa-project.json"), &json!({})).unwrap();
+    let packet = build_staged_packet(root, &req, None);
+    write_json_atomic(&packet_path(root), &packet).unwrap();
+    assert!(existing_readiness_gate(root, &req).unwrap().is_none());
+    req.continuity_id.push_str("-sibling");
+    let (status, Json(body)) = existing_readiness_gate(root, &req).unwrap_err();
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "genesis_transaction_conflict");
+    assert_eq!(read_json(&packet_path(root)).unwrap(), Some(packet));
+}

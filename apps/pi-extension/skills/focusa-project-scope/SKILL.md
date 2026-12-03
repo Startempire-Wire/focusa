@@ -1,11 +1,11 @@
 ---
 name: focusa-project-scope
-description: "Use when project root, continuity, repository, deployment, alias, or cross-project authority may be ambiguous before trusting state or mutating files."
+description: "Use to resolve project identity, linked worktrees, remote workspace bindings, or a Pi launch directory different from the assigned project before adopting saved work."
 ---
 
 # Focusa Project Scope
 
-Use when project root, continuity, repository, deployment, alias, or cross-project authority may be ambiguous before trusting state or mutating files.
+Use to resolve project identity, linked worktrees, remote workspace bindings, or a Pi launch directory different from the assigned project before adopting saved work.
 
 ## Progressive disclosure
 
@@ -19,6 +19,8 @@ Use when project root, continuity, repository, deployment, alias, or cross-proje
 - project switch
 - scope conflict
 - cross-project handoff
+- linked worktree
+- launch directory differs from assigned project
 
 ## Non-trigger examples
 
@@ -57,7 +59,7 @@ A rejected operation is not a stopped mission. Diagnose its exact cause, select 
 
 ## Routing metadata
 
-- prerequisites: verified ScopeRef/ProjectRootKey + WorkstreamId + ContinuityId and applicable AttachmentKey; project/cwd selection alone is not attachment
+- prerequisites: Start with the requested project and working location. Resolve their association without assuming cwd, a prior Workpoint or an existing writer.
 - use_instead_when: use the narrower owner in `docs/contracts/65-focusa-skill-ownership-manifest.json`
 - next_skills: `focusa-workpoint`, `focusa-evidence-outcomes`, `focusa-metacognition`
 - failure_handoff: `focusa-troubleshooting`

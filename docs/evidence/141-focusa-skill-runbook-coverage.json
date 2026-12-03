@@ -25,7 +25,7 @@
         "focusa_project_card"
       ],
       "runbook": ".pi/skills/focusa-agent-bootstrap/references/01-focusa-agent-bootstrap-runbook.md",
-      "sha256": "57bcf8219e755c7de83f69baf979ed8294a5b85ca0fb2e1385629c83e52af6e8"
+      "sha256": "8fcf854033c9923382805d69fc4d7edb72edf0e042bbfcb1e8f04663bf8c4196"
     },
     {
       "name": "focusa-tool-discovery",
@@ -48,7 +48,7 @@
         "focusa_workpoint_resume"
       ],
       "runbook": ".pi/skills/focusa-project-scope/references/01-focusa-project-scope-runbook.md",
-      "sha256": "dfc898e138873f72496383e35fbc894e0d79ba3f328767df897fe02edc91637e"
+      "sha256": "84aa5a78c6e2b8125399402c61ca56138292d814f4a11740ad24cd2cff03c88a"
     },
     {
       "name": "focusa-session-recovery",

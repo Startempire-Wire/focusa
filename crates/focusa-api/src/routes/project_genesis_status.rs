@@ -50,7 +50,7 @@ fn inspect(
             })),
         ));
     }
-    let packet = read_json(&packet_path(&root)).ok_or_else(|| {
+    let packet = read_json(&packet_path(&root))?.ok_or_else(|| {
         (
             StatusCode::NOT_FOUND,
             Json(json!({
@@ -75,7 +75,7 @@ fn inspect(
         && identity_root.as_deref() == Some(canonical_root_string.as_ref())
         && actual_continuity.is_some()
         && actual_continuity == requested_continuity;
-    let marker = read_json(&root.join(".focusa-project.json")).unwrap_or(Value::Null);
+    let marker = read_json(&root.join(".focusa-project.json"))?.unwrap_or(Value::Null);
     let binding = &marker["genesis_binding"];
     let references_match = [
         (&binding["workpoint_id"], &packet["first_workpoint"]["workpoint_id"]),

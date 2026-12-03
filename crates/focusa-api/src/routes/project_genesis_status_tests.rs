@@ -265,3 +265,35 @@ async fn status_uses_existing_worktree_normalization_without_copying_session_aut
     );
     assert_eq!(fs::read(packet_path(&primary)).unwrap(), packet_before);
 }
+
+#[tokio::test]
+async fn only_missing_journals_are_reported_as_not_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    write_genesis_status_fixture(&root);
+    let path = packet_path(&root);
+    let (state, _) = crate::routes::turn::tests::setup_state(None).await;
+    fs::remove_file(&path).unwrap();
+    for (code, expected) in [
+        ("genesis_not_started", StatusCode::NOT_FOUND),
+        ("genesis_record_malformed", StatusCode::CONFLICT),
+        ("genesis_record_unreadable", StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        let (status, body) = read_genesis_status_fixture(
+            state.clone(),
+            &root,
+            Some("status-b"),
+            Some("status-b"),
+            None,
+        )
+        .await;
+        assert_eq!(status, expected);
+        assert_eq!(body["code"], code);
+        if code == "genesis_not_started" {
+            fs::write(&path, b"{").unwrap();
+        } else if code == "genesis_record_malformed" {
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+        }
+    }
+}

@@ -5739,11 +5739,9 @@ pi.registerTool({
       const markerProjectRoot = resolveCanonicalMarkerProjectRoot(ambientCwd);
       const requestCwd = p.cwd || (markerProjectRoot ? ambientCwd : getSessionCwd() || process.cwd());
       const requestedProjectRoot = normalizeProjectRoot(p.project_root);
-      const authorityProjectRoot = normalizeProjectRoot(
-        markerProjectRoot && requestedProjectRoot === ambientCwd
-          ? markerProjectRoot
-          : requestedProjectRoot || markerProjectRoot
-      );
+      // Match CLI lookup semantics: a checkout cwd is discovery input. Sending
+      // its marker parent as an explicit root selects the primary checkout.
+      const authorityProjectRoot = requestedProjectRoot;
       query.set("cwd", requestCwd);
       if (authorityProjectRoot) query.set("project_root", authorityProjectRoot);
       if (getSessionFrameKey()) query.set("pi_session_id", getSessionFrameKey());
@@ -5756,6 +5754,7 @@ pi.registerTool({
       );
       if (
         persistedProjectRoot &&
+        (!p.cwd || p.persisted_project_root || persistedProjectRoot === (markerProjectRoot || ambientCwd)) &&
         (!authorityProjectRoot || persistedProjectRoot === authorityProjectRoot)
       ) {
         query.set("persisted_project_root", persistedProjectRoot);

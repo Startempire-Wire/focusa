@@ -141,8 +141,26 @@ pub(super) fn write_json_atomic(path: &Path, value: &Value) -> Result<(), String
     Ok(())
 }
 
-pub(super) fn read_json(path: &Path) -> Option<Value> {
-    serde_json::from_slice(&fs::read(path).ok()?).ok()
+pub(super) fn read_json(path: &Path) -> Result<Option<Value>, (StatusCode, Json<Value>)> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => {
+            return Err(reject(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "genesis_record_unreadable",
+                "cannot read existing Genesis record",
+            ));
+        }
+    };
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(record) if record.is_object() => Ok(Some(record)),
+        _ => Err(reject(
+            StatusCode::CONFLICT,
+            "genesis_record_malformed",
+            "existing Genesis record is not a JSON object",
+        )),
+    }
 }
 
 pub(super) fn stable_id(prefix: &str, root: &Path, key: &str) -> String {

@@ -81,13 +81,31 @@ fn existing_readiness_gate(
     root: &Path,
     req: &ProjectGenesisRequest,
 ) -> Result<Option<Value>, (StatusCode, Json<Value>)> {
-    let marker = read_json(&root.join(".focusa-project.json")).unwrap_or(Value::Null);
+    let marker = read_json(&root.join(".focusa-project.json"))?.ok_or_else(|| {
+        reject(
+            StatusCode::PRECONDITION_FAILED,
+            "project_marker_unreadable",
+            "cannot verify project marker",
+        )
+    })?;
     let binding = &marker["genesis_binding"];
+    let packet = read_json(&packet_path(root))?;
     if binding["status"] != "ready" {
+        if let Some(existing) = &packet {
+            if existing["authority"]["continuity_id"].as_str() != Some(req.continuity_id.as_str())
+                || existing["idempotency_key"].as_str() != Some(req.idempotency_key.as_str())
+            {
+                return Err(reject(
+                    StatusCode::CONFLICT,
+                    "genesis_transaction_conflict",
+                    "another or unidentified transaction occupies the project journal",
+                ));
+            }
+        }
         return Ok(None);
     }
     let same_continuity = binding["continuity_id"].as_str() == Some(req.continuity_id.as_str());
-    let packet = read_json(&packet_path(root)).filter(|packet| packet["status"] == "ready");
+    let packet = packet.filter(|packet| packet["status"] == "ready");
     let replay = packet.as_ref().is_some_and(|packet| {
         packet["idempotency_key"].as_str() == Some(req.idempotency_key.as_str())
     });
@@ -98,7 +116,13 @@ fn existing_readiness_gate(
         return Ok(None);
     }
     if same_continuity {
-        return Ok(packet);
+        return packet.map(Some).ok_or_else(|| {
+            reject(
+                StatusCode::CONFLICT,
+                "genesis_ready_packet_missing",
+                "ready marker lacks its ready journal; reconcile before continuing",
+            )
+        });
     }
     if req.takeover == Some(true) {
         return Err(reject(
@@ -260,7 +284,7 @@ pub(super) async fn commit(
     })?;
 
     let marker_path = root.join(".focusa-project.json");
-    let mut marker = read_json(&marker_path).ok_or_else(|| {
+    let mut marker = read_json(&marker_path)?.ok_or_else(|| {
         reject(
             StatusCode::PRECONDITION_FAILED,
             "project_marker_unreadable",
