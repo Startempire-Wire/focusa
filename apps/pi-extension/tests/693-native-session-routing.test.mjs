@@ -197,6 +197,15 @@ except urllib.error.HTTPError as y:print(json.dumps({'status':y.code,'body':y.re
     assert.notEqual(switched.selected_session_id, sid);
     assert.ok(!switched.ask_source_session_id || switched.ask_source_session_id === nextSid);
     assert.deepEqual(previousRuntime.currentAsk, previousAsk, 'Starting another session must not clear the prior session request');
+    // The successor has a real SDK identity in the same checkout. Even an exact
+    // saved parent target is not a grant to inherit that parent's assignment.
+    const beforeSuccessor = report.requests.filter(x => x.path === '/v1/workpoint/resume').length;
+    const inherited = await execute('focusa_workpoint_resume', { ...resumeArgs, current_ask: previousAsk.text });
+    assert.equal(inherited.details?.canonical, false, 'New native actor cannot borrow the parent receipt');
+    assert.equal(report.requests.filter(x => x.path === '/v1/workpoint/resume').length, beforeSuccessor);
+    assert.deepEqual(state.attachmentRuntimeRegistry.boundSessionAttachment(sid), oldKey);
+    assert.deepEqual(previousRuntime.currentAsk, previousAsk);
+    report.successor_denied_parent_assignment_without_transport = true;
     report.previous_session_request_preserved = true;
     report.status = 'native_session_actor_routing_and_input_fidelity_verified';
   } catch (error) {
