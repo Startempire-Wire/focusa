@@ -87,6 +87,7 @@ mod project_bootstrap_safety;
 mod project_bootstrap_status;
 mod project_bootstrap_support;
 pub mod project_genesis;
+mod project_genesis_beads;
 mod project_genesis_support;
 pub mod proposals;
 pub mod provider_execution;

@@ -137,3 +137,50 @@ pub(super) fn genesis_events(
         },
     ]
 }
+
+pub(super) async fn enrich_from_existing_trajectory(
+    state: &std::sync::Arc<crate::server::AppState>,
+    root: &Path,
+    req: &mut ProjectGenesisRequest,
+) -> Option<String> {
+    let focusa = state.focusa.read().await;
+    let active = focusa.trajectory.active_trajectory_id.as_deref();
+    let record = focusa.trajectory.records.iter().rev().find(|record| {
+        record.canonical
+            && record.hlt_status.is_action_ready()
+            && record.project_root.as_deref() == Some(root.to_string_lossy().as_ref())
+            && record.continuity_id.as_deref() == Some(req.continuity_id.as_str())
+            && active.map(|id| id == record.trajectory_id).unwrap_or(true)
+    })?;
+    req.desired_end_state
+        .get_or_insert_with(|| record.desired_end_state.clone());
+    if req.current_state.is_none() {
+        req.current_state = record.current_state.clone();
+    }
+    if req.mid_level_goal.is_none() {
+        req.mid_level_goal = record.mid_level_goal.clone();
+    }
+    if req.short_term_goal.is_none() {
+        req.short_term_goal = record.short_term_goal.clone();
+    }
+    if req.waypoints.is_empty() {
+        req.waypoints = record
+            .waypoints
+            .iter()
+            .map(|waypoint| waypoint.title.clone())
+            .collect();
+    }
+    if req.specification_ref.is_none() {
+        req.specification_ref = record
+            .source_refs
+            .get("specification_ref")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+    }
+    if req.acceptance_criteria.is_empty()
+        && let Some(definition) = record.definition_of_done.as_ref()
+    {
+        req.acceptance_criteria = definition.criteria.clone();
+    }
+    Some(record.long_term_goal.clone())
+}
