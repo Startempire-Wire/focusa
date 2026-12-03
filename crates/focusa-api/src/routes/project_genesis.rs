@@ -132,6 +132,22 @@ fn existing_readiness_gate(
                     "another or unidentified transaction occupies the project journal",
                 ));
             }
+            if existing["operation_input_digest"].as_str()
+                != Some(request_digest(root, req).as_str())
+            {
+                return Err(reject(
+                    StatusCode::CONFLICT,
+                    "genesis_replay_unverified",
+                    "staged input changed or cannot be verified",
+                ));
+            }
+            if matches!(existing["status"].as_str(), Some("preparing" | "ready")) {
+                return Err(reject(
+                    StatusCode::CONFLICT,
+                    "genesis_publication_incomplete",
+                    "possible prior effects; reconcile before restaging",
+                ));
+            }
         }
         return Ok(None);
     }

@@ -307,17 +307,15 @@ async fn resume_checks_marker_commit_point_before_reusing_ready_packet() {
     ready["first_workpoint"] = json!({"workpoint_id":"synthetic-workpoint", "canonical":true});
     write_json_atomic(&packet_path(&root), &ready).unwrap();
     let (state, _) = crate::routes::turn::tests::setup_state(None).await;
-    let Json(reply) = resume(
+    let (status, _) = resume(
         State(state.clone()),
         axum::http::HeaderMap::new(),
         Json(complete_request(&root)),
     )
     .await
-    .expect("uncommitted packet can return staged recovery");
-    assert_ne!(
-        reply["status"], "ready",
-        "resume trusted a ready journal without the marker commit point"
-    );
+    .unwrap_err();
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(read_json(&packet_path(&root)).unwrap(), Some(ready.clone()));
     ready["readiness_receipt"] =
         json!({"receipt_id":"synthetic-receipt","trajectory_id":"synthetic-trajectory"});
     marker["genesis_binding"] = json!({
@@ -415,7 +413,8 @@ fn foreign_staged_transaction_is_not_replaced() {
     let root = dir.path();
     let mut req = complete_request(root);
     write_json_atomic(&root.join(".focusa-project.json"), &json!({})).unwrap();
-    let packet = build_staged_packet(root, &req, None);
+    let mut packet = build_staged_packet(root, &req, None);
+    packet["operation_input_digest"] = json!(request_digest(root, &req));
     write_json_atomic(&packet_path(root), &packet).unwrap();
     assert!(existing_readiness_gate(root, &req).unwrap().is_none());
     req.continuity_id.push_str("-sibling");
