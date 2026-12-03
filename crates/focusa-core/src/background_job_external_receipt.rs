@@ -3,7 +3,7 @@
 //! dispatch and fetch the observation from the authenticated provider, not a client.
 use crate::scoped_state::AttachmentKey;
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +26,38 @@ pub enum Conclusion {
     Neutral,
     Stale,
     StartupFailure,
+}
+
+/// Read one durable observation for an already authenticated recipient. An
+/// unknown receipt and a different recipient disclose the same result. This
+/// read cannot create storage or count as acknowledgement of an effect.
+pub fn terminal_for_recipient(
+    conn: &Connection,
+    dispatch_receipt: &str,
+    recipient: &AttachmentKey,
+) -> Result<Option<(GithubAttempt, Conclusion)>> {
+    recipient.validate()?;
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name='bg_external_github_terminal_v1')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok(None);
+    }
+    let body: Option<String> = conn
+        .query_row(
+            "SELECT body FROM bg_external_github_terminal_v1 WHERE dispatch_receipt=?1",
+            [dispatch_receipt],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(body) = body else {
+        return Ok(None);
+    };
+    let (saved, attempt, conclusion): (AttachmentKey, GithubAttempt, Conclusion) =
+        serde_json::from_str(&body)?;
+    Ok((&saved == recipient).then_some((attempt, conclusion)))
 }
 
 /// Append an immutable observation. Exact redelivery is a no-op. Neither a

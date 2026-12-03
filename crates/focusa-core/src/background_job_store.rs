@@ -461,6 +461,15 @@ mod tests {
         assert!(save(&db, &attempt, "completed", Conclusion::Cancelled).unwrap());
         drop(db);
         let db = Connection::open(&path).unwrap();
+        let read = |recipient: &AttachmentKey| {
+            external_receipt::terminal_for_recipient(&db, "fixture-dispatch", recipient).unwrap()
+        };
+        let mut foreign = target.clone();
+        foreign.session_id.push_str("-other");
+        assert!(read(&foreign).is_none());
+        let (restored, conclusion) = read(&target).unwrap();
+        assert_eq!(restored, attempt);
+        assert_eq!(conclusion, Conclusion::Cancelled);
         assert!(!save(&db, &attempt, "completed", Conclusion::Cancelled).unwrap());
         assert!(save(&db, &attempt, "completed", Conclusion::Success).is_err());
         drop(db);
