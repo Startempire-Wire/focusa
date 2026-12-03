@@ -17,6 +17,7 @@ test('native input fidelity and session switches never borrow the previous actor
   const root = required('FOCUSA_LIVE_PROJECT_ROOT');
   const continuity = required('FOCUSA_LIVE_CONTINUITY_ID');
   const expectedWorkpoint = required('FOCUSA_LIVE_WORKPOINT_ID');
+  const expectedSubpath = required('FOCUSA_LIVE_WORKING_SUBPATH_ID');
   const sdk = resolve(required('FOCUSA_NATIVE_PI_SDK_ROOT'), 'dist/core');
   const source = resolve(dirname(fileURLToPath(import.meta.url)), '../src');
   const evidence = required('FOCUSA_LIVE_SESSION_ROUTING_EVIDENCE');
@@ -154,11 +155,20 @@ except urllib.error.HTTPError as y:print(json.dumps({'status':y.code,'body':y.re
     assert.ok(leaf, 'Native journal must have a real entry to retain');
     const compactionId = session.appendCompaction('Metadata-only native storage fixture; no model executed.', leaf, 0);
     assert.ok(session.getEntries().some(e => e.id === compactionId && e.type === 'compaction'));
-    await runner.emit({ type: 'session_start', reason: 'startup' });
+    await runner.emit({ type: 'session_start', reason: 'reload' });
     assert.equal(session.getSessionId(), sid);
     assert.equal(runtimeState().currentAsk?.text, ask, 'Same-session reload after native compaction must retain tail restrictions');
     assert.equal(runtimeState().currentAsk.sourceTurnId, sourceTurn);
-    await execute('focusa_workpoint_resume', resumeArgs);
+    // No explicit root, subpath or continuity override: inspect the actual
+    // reloaded pane's route. Saved-scope resume above is not this assertion.
+    const nativeReply = await execute('focusa_workpoint_resume', { mode: 'compact_prompt' });
+    const packet = nativeReply.details?.resume_packet_v2;
+    assert.equal(nativeReply.details?.canonical, true);
+    assert.equal(packet?.canonical, true);
+    assert.equal(packet?.project_root, root);
+    assert.equal(packet?.working_subpath_id, expectedSubpath);
+    assert.equal(packet?.continuity_id, continuity);
+    assert.equal(packet?.workpoint_id, expectedWorkpoint);
     assert.equal(report.requests.filter(x => x.path === '/v1/workpoint/resume').at(-1).ask, ask);
     report.model_metadata_and_compaction_reload_verified = true;
     report.model_summarization_executed = false;
@@ -174,7 +184,7 @@ except urllib.error.HTTPError as y:print(json.dumps({'status':y.code,'body':y.re
     session.newSession();
     const nextSid = session.getSessionId();
     assert.notEqual(nextSid, sid);
-    await runner.emit({ type: 'session_start', reason: 'switch' });
+    await runner.emit({ type: 'session_start', reason: 'new' });
     const switched = observed.at(-1);
     report.session_switch = switched;
     assert.equal(switched.native_session_id, nextSid);
