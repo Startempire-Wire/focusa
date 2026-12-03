@@ -79,6 +79,22 @@ async fn enrich_from_existing_trajectory(
     Some(record.long_term_goal.clone())
 }
 
+fn committed_publication_matches(binding: &Value, packet: &Value) -> bool {
+    let references_match = [
+        (&binding["workpoint_id"], &packet["first_workpoint"]["workpoint_id"]),
+        (&binding["receipt_id"], &packet["readiness_receipt"]["receipt_id"]),
+        (&binding["trajectory_id"], &packet["readiness_receipt"]["trajectory_id"]),
+    ]
+    .iter()
+    .all(|(left, right)| {
+        matches!((left.as_str(), right.as_str()), (Some(a), Some(b)) if !a.trim().is_empty() && a == b)
+    });
+    binding["status"] == "ready"
+        && binding["continuity_id"].as_str() == packet["authority"]["continuity_id"].as_str()
+        && references_match
+        && packet["first_workpoint"]["canonical"] == true
+}
+
 fn existing_readiness_gate(
     root: &Path,
     req: &ProjectGenesisRequest,
@@ -108,6 +124,22 @@ fn existing_readiness_gate(
     }
     let same_continuity = binding["continuity_id"].as_str() == Some(req.continuity_id.as_str());
     let packet = packet.filter(|packet| packet["status"] == "ready");
+    // The marker and ready packet are published separately. After an
+    // interrupted publication they can describe different Workstreams. Never
+    // replay a foreign packet under the surviving marker's continuity.
+    if let Some(packet) = &packet {
+        let root_text = root.to_string_lossy();
+        if packet["authority"]["scope"].as_str() != Some(root_text.as_ref())
+            || packet["authority"]["continuity_id"].as_str().is_none()
+            || !committed_publication_matches(binding, packet)
+        {
+            return Err(reject(
+                StatusCode::CONFLICT,
+                "genesis_publication_mismatch",
+                "ready journal and committed marker disagree; reconcile before replay",
+            ));
+        }
+    }
     let replay = packet.as_ref().is_some_and(|packet| {
         packet["idempotency_key"].as_str() == Some(req.idempotency_key.as_str())
     });

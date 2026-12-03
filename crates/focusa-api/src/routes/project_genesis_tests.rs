@@ -175,20 +175,12 @@ fn coordination_conflict_uses_plain_language_and_confirmed_takeover() {
 fn confirmed_same_continuity_reconciliation_does_not_reuse_stale_ready_packet() {
     let root = test_root("same-continuity-recovery");
     let mut request = complete_request(&root);
-    write_json_atomic(
-        &root.join(".focusa-project.json"),
-        &json!({
-            "genesis_binding": {"status": "ready", "continuity_id": request.continuity_id}
-        }),
-    )
-    .unwrap();
-    write_json_atomic(
-        &packet_path(&root),
-        &json!({
-            "status": "ready", "idempotency_key": "old-transaction"
-        }),
-    )
-    .unwrap();
+    let (mut marker, mut packet) = write_genesis_status_fixture(&root);
+    marker["genesis_binding"]["continuity_id"] = json!(request.continuity_id);
+    packet["authority"]["continuity_id"] = json!(request.continuity_id);
+    packet["idempotency_key"] = json!("old-transaction");
+    write_json_atomic(&root.join(".focusa-project.json"), &marker).unwrap();
+    write_json_atomic(&packet_path(&root), &packet).unwrap();
     assert!(existing_readiness_gate(&root, &request).unwrap().is_some());
     request.takeover = Some(true);
     assert!(existing_readiness_gate(&root, &request).unwrap().is_some());
@@ -316,9 +308,11 @@ async fn resume_checks_marker_commit_point_before_reusing_ready_packet() {
         reply["status"], "ready",
         "resume trusted a ready journal without the marker commit point"
     );
+    ready["readiness_receipt"] =
+        json!({"receipt_id":"synthetic-receipt","trajectory_id":"synthetic-trajectory"});
     marker["genesis_binding"] = json!({
         "status":"ready", "continuity_id":req.continuity_id,
-        "workpoint_id":"synthetic-workpoint"
+        "workpoint_id":"synthetic-workpoint", "receipt_id":"synthetic-receipt", "trajectory_id":"synthetic-trajectory"
     });
     write_json_atomic(&marker_path, &marker).unwrap();
     write_json_atomic(&packet_path(&root), &ready).unwrap();
@@ -494,4 +488,22 @@ async fn contended_commit_cannot_publish_or_replace_a_legacy_marker() {
     );
     assert_eq!(fs::read(marker).unwrap(), marker_before);
     assert_eq!(fs::read(packet_path(&root)).unwrap(), packet_before);
+}
+
+#[test]
+fn interrupted_publication_cannot_replay_a_foreign_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (marker, mut packet) = write_genesis_status_fixture(root);
+    let mut req = complete_request(root);
+    req.continuity_id = "status-b".into();
+    packet["authority"]["continuity_id"] = json!("sibling-after-crash");
+    write_json_atomic(&packet_path(root), &packet).unwrap();
+    let (_, Json(error)) = existing_readiness_gate(root, &req).unwrap_err();
+    assert_eq!(error["code"], "genesis_publication_mismatch");
+    assert_eq!(
+        read_json(&root.join(".focusa-project.json")).unwrap(),
+        Some(marker)
+    );
+    assert_eq!(read_json(&packet_path(root)).unwrap(), Some(packet));
 }
