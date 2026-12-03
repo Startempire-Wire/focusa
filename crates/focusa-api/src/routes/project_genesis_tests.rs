@@ -262,7 +262,7 @@ fn genesis_uses_shared_ladder_compiler_and_commits_history_before_readiness() {
         .find("packet[\"status\"] = json!(\"ready\")")
         .unwrap();
     let commit_records = source
-        .find("commit_genesis_records(&state, &root, &req, &packet, scope_ref).await?")
+        .find("commit_genesis_records(&state, root, &req, &packet, scope_ref).await?")
         .unwrap();
     // The function is defined after its caller. Compare execution order at
     // the call site separately from the append order inside the function.
@@ -279,7 +279,7 @@ fn marker_is_committed_only_after_ready_packet_in_source_contract() {
         .find("packet[\"status\"] = json!(\"ready\")")
         .unwrap();
     let packet_write = source[ready..]
-        .find("write_json_atomic(&packet_path(&root), &packet)")
+        .find("write_json_atomic(&packet_path(root), &packet)")
         .unwrap()
         + ready;
     let marker_write = source[packet_write..]

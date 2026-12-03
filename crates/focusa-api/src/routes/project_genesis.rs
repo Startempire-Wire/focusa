@@ -248,14 +248,14 @@ pub(super) async fn start_locked(
     mut req: ProjectGenesisRequest,
     _lock: &BootstrapLock,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if let Some(packet) = existing_readiness_gate(&root, &req)? {
+    if let Some(packet) = existing_readiness_gate(root, &req)? {
         return Ok(Json(packet));
     }
     let digest = request_digest(root, &req);
-    let existing_hlt = enrich_from_existing_trajectory(&state, &root, &mut req).await;
-    let mut packet = build_staged_packet(&root, &req, existing_hlt);
+    let existing_hlt = enrich_from_existing_trajectory(&state, root, &mut req).await;
+    let mut packet = build_staged_packet(root, &req, existing_hlt);
     packet["operation_input_digest"] = json!(digest);
-    write_json_atomic(&packet_path(&root), &packet).map_err(|error| {
+    write_json_atomic(&packet_path(root), &packet).map_err(|error| {
         reject(
             StatusCode::INTERNAL_SERVER_ERROR,
             "genesis_journal_write_failed",
@@ -322,15 +322,15 @@ pub(super) async fn commit_locked(
     mut req: ProjectGenesisRequest,
     _lock: &BootstrapLock,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if let Some(packet) = existing_readiness_gate(&root, &req)? {
+    if let Some(packet) = existing_readiness_gate(root, &req)? {
         return Ok(Json(packet));
     }
     let digest = request_digest(root, &req);
-    let existing_hlt = enrich_from_existing_trajectory(&state, &root, &mut req).await;
-    let mut packet = build_staged_packet(&root, &req, existing_hlt);
+    let existing_hlt = enrich_from_existing_trajectory(&state, root, &mut req).await;
+    let mut packet = build_staged_packet(root, &req, existing_hlt);
     packet["operation_input_digest"] = json!(digest);
     if packet["status"] != "staged" {
-        write_json_atomic(&packet_path(&root), &packet).map_err(|error| {
+        write_json_atomic(&packet_path(root), &packet).map_err(|error| {
             reject(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "genesis_journal_write_failed",
@@ -340,7 +340,7 @@ pub(super) async fn commit_locked(
         return Err((StatusCode::PRECONDITION_FAILED, Json(packet)));
     }
     packet["status"] = json!("preparing");
-    write_json_atomic(&packet_path(&root), &packet).map_err(|error| {
+    write_json_atomic(&packet_path(root), &packet).map_err(|error| {
         reject(
             StatusCode::INTERNAL_SERVER_ERROR,
             "genesis_journal_write_failed",
@@ -365,16 +365,16 @@ pub(super) async fn commit_locked(
             )
         })?;
     let (trajectory_id, workpoint_id) =
-        commit_genesis_records(&state, &root, &req, &packet, scope_ref).await?;
-    let owner_id = stable_id("coordination", &root, &req.idempotency_key);
+        commit_genesis_records(&state, root, &req, &packet, scope_ref).await?;
+    let owner_id = stable_id("coordination", root, &req.idempotency_key);
     packet["status"] = json!("ready");
     packet["first_workpoint"] =
         json!({"workpoint_id": workpoint_id, "status": "active", "canonical": true});
     packet["coordination_owner"] = json!({"owner_id": owner_id, "workpoint_id": workpoint_id, "status": "active", "internal": true});
-    packet["readiness_receipt"] = json!({"receipt_id": stable_id("ready", &root, &req.idempotency_key), "trajectory_id": trajectory_id, "workpoint_id": workpoint_id, "marker_guard": "verified", "recorded_at": Utc::now().to_rfc3339()});
+    packet["readiness_receipt"] = json!({"receipt_id": stable_id("ready", root, &req.idempotency_key), "trajectory_id": trajectory_id, "workpoint_id": workpoint_id, "marker_guard": "verified", "recorded_at": Utc::now().to_rfc3339()});
     packet["missing_links"] = json!([]);
     packet["next_action"] = json!("continue from the active first Workpoint");
-    write_json_atomic(&packet_path(&root), &packet).map_err(|error| {
+    write_json_atomic(&packet_path(root), &packet).map_err(|error| {
         reject(
             StatusCode::INTERNAL_SERVER_ERROR,
             "genesis_ready_write_failed",
