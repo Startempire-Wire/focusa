@@ -1,0 +1,73 @@
+use super::*;
+use ed25519_dalek::{Signer, SigningKey};
+use focusa_core::{
+    scoped_state::{AttachmentKey, ScopeRef, WorkstreamKey},
+    silent_sessions::{AuthenticatedPrincipal, SilentSessionRole},
+};
+use uuid::Uuid;
+fn actor(source: ApiPrincipalSource, id: &str) -> ApiRequestPrincipal {
+    ApiRequestPrincipal {
+        source,
+        principal: AuthenticatedPrincipal {
+            principal_id: id.into(),
+            actor: id.into(),
+            role: SilentSessionRole::Operator,
+            os_user: "fixture".into(),
+            scopes: Default::default(),
+            authenticated: true,
+        },
+    }
+}
+#[test]
+fn commission_challenge_requires_distinct_grant_and_current_native_key() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let operator = actor(ApiPrincipalSource::AdminToken, "operator");
+    let device = actor(ApiPrincipalSource::PairedDevice, "principal:device:fixture");
+    let scope = ScopeRef::project(
+        "fixture",
+        std::env::temp_dir().join("attachment-fixture"),
+        "fixture",
+        "fixture",
+    )
+    .unwrap();
+    let mut target = CommissionTarget {
+        attachment: AttachmentKey::new(
+            WorkstreamKey::new(scope, "continuity").unwrap(),
+            "instance",
+            "session",
+            "attachment",
+        )
+        .unwrap(),
+        workstream_id: "ws".into(),
+        workpoint_id: Uuid::new_v4(),
+        working_subpath_id: "primary".into(),
+        actor_id: device.principal.principal_id.clone(),
+        grant_id: "one".into(),
+    };
+    let signer = SigningKey::from_bytes(&[7; 32]);
+    let key = signer.verifying_key().to_bytes();
+    assert!(issue(&db, &device, &target, key, 10).is_err());
+    let nonce = issue(&db, &operator, &target, key, 10).unwrap();
+    let sig = signer.sign(nonce.as_bytes()).to_bytes();
+    let tx = db.transaction().unwrap();
+    assert!(consume(&tx, &device, &target, &[], 11).is_err());
+    assert!(consume(&tx, &device, &target, &sig, 130).is_err());
+    assert!(consume(&tx, &operator, &target, &sig, 11).is_err());
+    consume(&tx, &device, &target, &sig, 11).unwrap();
+    assert!(consume(&tx, &device, &target, &sig, 11).is_err());
+    tx.commit().unwrap();
+    target.grant_id = "two".into();
+    let nonce = issue(&db, &operator, &target, key, 10).unwrap();
+    revoke(&db, &operator, "two").unwrap();
+    let tx = db.transaction().unwrap();
+    assert!(
+        consume(
+            &tx,
+            &device,
+            &target,
+            &signer.sign(nonce.as_bytes()).to_bytes(),
+            11
+        )
+        .is_err()
+    );
+}

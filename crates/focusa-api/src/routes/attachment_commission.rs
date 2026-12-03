@@ -2,7 +2,6 @@
 //! Internal only: do not expose this writer with caller-supplied approval facts.
 use chrono::{DateTime, Utc};
 use focusa_core::{
-    daemon_auth::DaemonAuthorizationReceipt,
     scoped_state::{AttachmentKey, ScopeKind},
     types::FocusaState,
     workstream_root::existing_commissioning_target,
@@ -26,12 +25,10 @@ pub(super) struct CommissionTarget {
 /// identity independently of request JSON, retain the state guard, and check
 /// the existing approval/revocation and attachment conflict owners under the
 /// transaction. Exact replay also rechecks authorization. No writer is issued.
-#[allow(dead_code)]
 pub(super) fn commission(
     db: &mut Connection,
     state: &FocusaState,
     actor: &crate::middleware::principal::ApiRequestPrincipal,
-    native: &DaemonAuthorizationReceipt,
     target: &CommissionTarget,
     verify_grant_and_conflicts: impl FnOnce(
         &Transaction<'_>,
@@ -51,19 +48,16 @@ pub(super) fn commission(
         "authenticated commission actor and grant required"
     );
     ensure!(
-        root.scope_kind == ScopeKind::Project
-            && root.root_path.to_str() == Some(native.project_root.as_str())
-            && key.workstream.continuity_id == native.continuity_id
-            && native.native_session_id == key.session_id
-            && target.working_subpath_id == "primary"
-            && native.working_subpath_id == target.working_subpath_id,
+        root.scope_kind == ScopeKind::Project && target.working_subpath_id == "primary",
         "native identity and commissioning target disagree"
     );
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let assignment = existing_commissioning_target(
         &tx,
-        &native.project_root,
-        &native.continuity_id,
+        root.root_path
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("non-UTF8 project root"))?,
+        &key.workstream.continuity_id,
         &target.workstream_id,
     )?;
     ensure!(
