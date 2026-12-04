@@ -5,12 +5,13 @@
 use axum::Json;
 use axum::Router;
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use focusa_core::background_jobs::{
     BACKGROUND_JOB_SCHEMA, BackgroundJobCompletionEvent, BackgroundJobFailureClass,
     BackgroundJobRecord, BackgroundJobStatus,
 };
+use focusa_core::scoped_state::{ScopeKind, ScopeRef};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -390,10 +391,172 @@ async fn complete_job(
     }
 }
 
+#[derive(Deserialize)]
+struct JobStatusQuery {
+    workstream_key: Option<String>,
+    attachment_id: Option<String>,
+}
+
+type JobStatusResponse = (StatusCode, Json<Value>);
+
+fn attachment_failure(status: StatusCode, code: &str) -> JobStatusResponse {
+    (status, Json(json!({"status": "blocked", "code": code})))
+}
+
+fn nonempty_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?.to_str().ok()?;
+    (!value.is_empty() && value.trim() == value && values.next().is_none()).then_some(value)
+}
+
+fn verify_job_attachment(
+    record: &BackgroundJobRecord,
+    project_root: &str,
+    continuity_id: &str,
+    workstream_key: &str,
+    attachment_id: &str,
+) -> JobStatusResponse {
+    let mismatch =
+        || attachment_failure(StatusCode::CONFLICT, "BACKGROUND_JOB_ATTACHMENT_MISMATCH");
+    let unverified = || {
+        attachment_failure(
+            StatusCode::PRECONDITION_FAILED,
+            "BACKGROUND_JOB_ROOT_UNVERIFIED",
+        )
+    };
+    let Some(attachment) = &record.attachment else {
+        return mismatch();
+    };
+    let scope_ref = &attachment.workstream.root_scope;
+    if attachment.validate().is_err()
+        || scope_ref.scope_kind != ScopeKind::Project
+        || scope_ref.root_path.to_str() != Some(project_root)
+        || attachment.workstream.continuity_id != continuity_id
+        || attachment.workstream.storage_key() != workstream_key
+        || attachment.attachment_id != attachment_id
+    {
+        return mismatch();
+    }
+    // Only an exact on-host project root in this slice. Do not resolve a
+    // worktree/subpath, accept an alias, or treat a remote binding as local.
+    if std::fs::canonicalize(project_root)
+        .ok()
+        .as_deref()
+        .and_then(std::path::Path::to_str)
+        != Some(project_root)
+    {
+        return unverified();
+    }
+    let root = std::path::Path::new(project_root);
+    for marker in [".focusa-project.json", ".beads", ".git"] {
+        match std::fs::symlink_metadata(root.join(marker)) {
+            Ok(metadata)
+                if !metadata.file_type().is_symlink()
+                    && match marker {
+                        ".focusa-project.json" => metadata.is_file(),
+                        ".beads" => metadata.is_dir(),
+                        _ => metadata.is_dir() || metadata.is_file(),
+                    } => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return unverified(),
+        }
+    }
+    let identity = crate::routes::project::project_identity_payload_for_scope(
+        Some(project_root),
+        Some(project_root),
+        None,
+    );
+    let verified_scope = identity
+        .pointer("/project_identity/scope_ref")
+        .and_then(|value| serde_json::from_value::<ScopeRef>(value.clone()).ok());
+    if identity["canonical"] != true
+        || !identity["project_identity"]["remote_context"].is_null()
+        || verified_scope.as_ref() != Some(scope_ref)
+    {
+        return unverified();
+    }
+    // Use the persisted result, without the completion event's log-tail
+    // fallback. This read does not reconcile or grant any job/task authority.
+    (
+        StatusCode::OK,
+        Json(json!({
+            "schema": "focusa.background_job_attachment_status.v1",
+            "status": "matched",
+            "job_id": record.job_id,
+            "attachment": attachment,
+            "workstream_key": workstream_key,
+            "job_status": record.status,
+            "started_at": record.started_at,
+            "completed_at": record.completed_at,
+            "exit_code": record.exit_code,
+            "failure_class": record.failure_class,
+        })),
+    )
+}
+
 async fn get_job(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(job_id): axum::extract::Path<String>,
-) -> Json<Value> {
+    Query(query): Query<JobStatusQuery>,
+    headers: HeaderMap,
+) -> JobStatusResponse {
+    if query.workstream_key.is_none() && query.attachment_id.is_none() {
+        return (StatusCode::OK, legacy_job_status(state, job_id).await);
+    }
+    let (Some(project_root), Some(continuity_id), Some(workstream_key), Some(attachment_id)) = (
+        nonempty_header(&headers, "x-scope-project-root"),
+        nonempty_header(&headers, "x-scope-continuity-id"),
+        query
+            .workstream_key
+            .as_deref()
+            .filter(|value| !value.trim().is_empty()),
+        query
+            .attachment_id
+            .as_deref()
+            .filter(|value| !value.trim().is_empty()),
+    ) else {
+        return attachment_failure(
+            StatusCode::BAD_REQUEST,
+            "BACKGROUND_JOB_ATTACHMENT_SCOPE_REQUIRED",
+        );
+    };
+    let path = crate::routes::events_sqlite::focusa_db_path(&state.config.data_dir);
+    let (project_root, continuity_id, workstream_key, attachment_id) = (
+        project_root.to_owned(),
+        continuity_id.to_owned(),
+        workstream_key.to_owned(),
+        attachment_id.to_owned(),
+    );
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<JobStatusResponse> {
+        let conn = rusqlite::Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let Some(record) = focusa_core::background_job_store::load_job(&conn, &job_id)? else {
+            return Ok(attachment_failure(
+                StatusCode::NOT_FOUND,
+                "BACKGROUND_JOB_NOT_FOUND",
+            ));
+        };
+        Ok(verify_job_attachment(
+            &record,
+            &project_root,
+            &continuity_id,
+            &workstream_key,
+            &attachment_id,
+        ))
+    })
+    .await;
+    match result {
+        Ok(Ok(response)) => response,
+        _ => attachment_failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "BACKGROUND_JOB_RECEIPT_UNAVAILABLE",
+        ),
+    }
+}
+
+async fn legacy_job_status(state: Arc<AppState>, job_id: String) -> Json<Value> {
     let path = crate::routes::events_sqlite::focusa_db_path(&state.config.data_dir);
     let result = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
         let conn = rusqlite::Connection::open_with_flags(
