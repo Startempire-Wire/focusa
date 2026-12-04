@@ -1682,14 +1682,32 @@ fn discover_identity(
                 (explicit_git_scope_verified || explicit_marker_and_beads_scope_verified)
                     && parent_scope_shadowed_by_trusted_root(root, trusted_root)
             });
+        let manifest_root = normalize_path(root);
+        // A manifest at the exact native linked checkout root describes the
+        // checkout, not a second canonical project. Keep its actual path as
+        // evidence, and retain independent marker/persisted-scope mismatches.
+        // Nested manifests and non-local/unverified Git paths are not exempt.
+        let checkout_local_manifest = git_context.as_ref().is_some_and(|context| {
+            manifest_root == context.active_worktree_root
+                && context.active_worktree_root != context.canonical_parent_root
+                && context.working_subpath.workspace_root == context.active_worktree_root
+                && Path::new(&context.git_dir)
+                    .starts_with(Path::new(&context.git_common_dir).join("worktrees"))
+        });
         signals.push(ProjectSignal {
             source: "workspace_file",
-            root: Some(normalize_path(root)),
+            root: Some(manifest_root),
             confidence: "medium",
-            independent: !root_shadowed,
+            independent: !root_shadowed && !checkout_local_manifest,
             details: json!({
                 "workspace_kind": workspace_kind,
-                "authority_note": if root_shadowed { Value::String("ancestor workspace is advisory when independent evidence verifies the explicit child project".to_string()) } else { Value::Null }
+                "authority_note": if checkout_local_manifest {
+                    Value::String("manifest describes the exact locally resolved linked Git checkout; canonical parent identity is supplied by git common-dir".to_string())
+                } else if root_shadowed {
+                    Value::String("ancestor workspace is advisory when independent evidence verifies the explicit child project".to_string())
+                } else {
+                    Value::Null
+                }
             }),
         });
     }
@@ -7249,6 +7267,108 @@ pub(crate) mod tests {
                 && signal.independent
         }));
         let _ = fs::remove_dir_all(parent);
+    }
+
+    #[test]
+    fn real_linked_checkout_manifest_is_local_evidence_not_a_project_conflict() {
+        let fixture = tempfile::tempdir().unwrap();
+        let parent = fixture.path().join("parent");
+        let linked = fixture.path().join("linked");
+        fs::create_dir_all(&parent).unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .current_dir(&parent)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_COMMON_DIR")
+                .env_remove("GIT_INDEX_FILE")
+                .args(args)
+                .output()
+                .expect("git must be available for linked checkout fixture");
+            assert!(
+                output.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "-q", "."]);
+        fs::write(parent.join("package.json"), r#"{"name":"linked-fixture"}"#).unwrap();
+        git(&["add", "package.json"]);
+        git(&[
+            "-c", "user.name=Focusa Fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "fixture",
+        ]);
+        git(&["worktree", "add", "-qb", "fixture-linked", linked.to_str().unwrap()]);
+        let parent_root = normalize_path(&parent);
+        let linked_root = normalize_path(&linked);
+        // A canonical parent marker, intentionally not copied into the checkout.
+        fs::write(
+            parent.join(".focusa-project.json"),
+            serde_json::to_vec(&json!({
+                "schema": "focusa.project.v1", "project_id": "linked-fixture",
+                "canonical_name": "Linked Fixture", "project_root": parent_root,
+            })).unwrap(),
+        ).unwrap();
+        let primary = discover_identity(parent.to_str(), parent.to_str(), None, RemoteProjectHint::default());
+        assert_eq!(primary.status, "verified");
+        assert!(primary.signals.iter().any(|s| s.source == "workspace_file" && s.independent));
+
+        let linked_candidate = discover_identity(
+            linked.to_str(), linked.to_str(), None,
+            RemoteProjectHint {
+                persisted_project_root: Some(parent_root.clone()),
+                persisted_project_fingerprint: Some(primary.fingerprint.clone()),
+                ..RemoteProjectHint::default()
+            },
+        );
+        assert_eq!(linked_candidate.status, "verified");
+        assert!(linked_candidate.mismatches.is_empty(), "{:?}", linked_candidate.mismatches);
+        assert_eq!(linked_candidate.project_root, parent_root);
+        assert_eq!(linked_candidate.fingerprint, primary.fingerprint);
+        assert_eq!(linked_candidate.working_context["active_worktree_root"], json!(linked_root));
+        assert_eq!(
+            linked_candidate.working_context["working_subpath"]["workspace_root"],
+            json!(linked_root)
+        );
+        assert_ne!(linked_candidate.working_context["working_subpath"]["working_subpath_id"], json!("primary"));
+        assert_eq!(
+            linked_candidate.working_context["working_subpath"]["git_common_dir_id"],
+            primary.working_context["working_subpath"]["git_common_dir_id"]
+        );
+        assert!(linked_candidate.signals.iter().any(|s| {
+            s.source == "workspace_file"
+                && s.root.as_deref() == Some(linked_root.as_str())
+                && !s.independent
+        }));
+
+        let nested = linked.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("package.json"), r#"{"name":"nested"}"#).unwrap();
+        let nested_candidate = discover_identity(nested.to_str(), None, None, RemoteProjectHint::default());
+        assert_eq!(nested_candidate.status, "mismatch");
+        assert!(nested_candidate.signals.iter().any(|s| s.source == "workspace_file" && s.independent));
+        let foreign = fixture.path().join("foreign");
+        fs::create_dir_all(&foreign).unwrap();
+        let foreign_root = normalize_path(&foreign);
+        let persisted_conflict = discover_identity(
+            linked.to_str(), linked.to_str(), None,
+            RemoteProjectHint {
+                persisted_project_root: Some(foreign_root.clone()),
+                ..RemoteProjectHint::default()
+            },
+        );
+        assert_eq!(persisted_conflict.status, "mismatch");
+        fs::write(
+            linked.join(".focusa-project.json"),
+            serde_json::to_vec(&json!({
+                "schema": "focusa.project.v1", "project_id": "foreign",
+                "project_root": foreign_root,
+            })).unwrap(),
+        ).unwrap();
+        let marker_conflict = discover_identity(linked.to_str(), linked.to_str(), None, RemoteProjectHint::default());
+        assert_eq!(marker_conflict.status, "mismatch");
+        assert!(marker_conflict.mismatches.iter().any(|m| m["source"] == "root_marker"));
     }
 
     #[test]
