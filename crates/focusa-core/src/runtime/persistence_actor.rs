@@ -149,7 +149,7 @@ impl PersistenceActor {
                     std::thread::Builder::new()
                         .name("focusa-persistence-writer".into())
                         .stack_size(32 * 1024 * 1024)
-                        .spawn(move || -> anyhow::Result<(u64, u64, u64)> {
+                        .spawn(move || -> anyhow::Result<(Option<u64>, u64, u64)> {
                             // Preserve every reducer event in one SQLite transaction. A
                             // snapshot is written only at the bounded checkpoint cadence;
                             // its cursor then makes any earlier durable tail replayable.
@@ -159,13 +159,22 @@ impl PersistenceActor {
                                 })?;
                                 persistence_for_write
                                     .persist_remote_genesis_checkpoint(&events, snapshot, &fence)?;
+                            } else if let Some(snapshot) = latest_state.as_ref() {
+                                // Keep the event log, snapshot and replay cursor in one commit.
+                                persistence_for_write
+                                    .persist_event_batch_and_state(&events, snapshot)?;
                             } else {
                                 persistence_for_write.append_event_batch(&events)?;
-                                if let Some(latest_state) = &latest_state {
-                                    persistence_for_write.save_state(latest_state)?;
-                                }
                             }
-                            let snapshot_bytes = persistence_for_write.snapshot_payload_bytes()?;
+                            // A failed sample after commit cannot change the acknowledgement.
+                            // Keep the last successful sample if observation fails.
+                            let snapshot_bytes = match persistence_for_write.snapshot_payload_bytes() {
+                                Ok(bytes) => Some(bytes),
+                                Err(error) => {
+                                    tracing::warn!(%error, "could not sample persisted snapshot size");
+                                    None
+                                }
+                            };
                             let database_bytes = std::fs::metadata(
                                 persistence_for_write.data_dir.join("focusa.sqlite"),
                             )
@@ -194,9 +203,11 @@ impl PersistenceActor {
                     .max_write_duration_ms
                     .fetch_max(duration_ms, Ordering::AcqRel);
                 if let Ok((snapshot_bytes, database_bytes, wal_bytes)) = &result {
-                    actor_metrics
-                        .snapshot_bytes
-                        .store(*snapshot_bytes, Ordering::Release);
+                    if let Some(bytes) = snapshot_bytes {
+                        actor_metrics
+                            .snapshot_bytes
+                            .store(*bytes, Ordering::Release);
+                    }
                     actor_metrics
                         .database_bytes
                         .store(*database_bytes, Ordering::Release);
@@ -364,7 +375,11 @@ mod tests {
         assert!(metrics.requests_coalesced_total > 0);
         assert_eq!(metrics.failures_total, 0);
         assert!(metrics.snapshot_bytes > 0);
-        assert!(metrics.database_bytes >= metrics.snapshot_bytes);
+        assert_eq!(
+            metrics.snapshot_bytes,
+            persistence.snapshot_payload_bytes().unwrap()
+        );
+        assert!(metrics.database_bytes > metrics.snapshot_bytes);
         assert!(!metrics.last_write_failed);
 
         // Exercise a real SQLite write denial and recovery on the same actor.
@@ -398,6 +413,71 @@ mod tests {
         assert_eq!(actor.metrics().failures_total, 1, "retain failure history");
         assert_eq!(persistence.load_state().unwrap().unwrap().version, 27);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_checkpoint_does_not_leave_an_event_for_fresh_readers() {
+        let (persistence, root) = test_persistence();
+        persistence.save_state(&FocusaState::default()).unwrap();
+        persistence
+            .with_connection_mut(|conn| {
+                Ok(conn.execute_batch(
+                    "CREATE TRIGGER reject_snapshot BEFORE UPDATE ON snapshots
+                     WHEN NEW.name = 'focusa' BEGIN
+                         SELECT RAISE(ABORT, 'injected snapshot failure');
+                     END;",
+                )?)
+            })
+            .unwrap();
+        let actor = PersistenceActor::start(persistence.clone());
+        let event = crate::types::FocusaEvent::IntuitionSignalObserved {
+            signal_id: Uuid::now_v7(),
+            signal_type: crate::types::SignalKind::Warning,
+            severity: "info".into(),
+            summary: "fixture checkpoint".into(),
+            related_frame_id: None,
+        };
+        let next = crate::reducer::reduce(FocusaState::default(), event.clone())
+            .unwrap()
+            .new_state;
+        let entry = || {
+            crate::types::EventLogEntry::captured(
+                event.clone(),
+                crate::types::SignalOrigin::Daemon,
+                None,
+            )
+        };
+        let error = actor
+            .persist_checkpoint(vec![entry()], next.clone())
+            .await
+            .expect_err("snapshot rejection must fail the whole checkpoint");
+        assert!(error.to_string().contains("injected snapshot failure"));
+
+        let reopen = || {
+            SqlitePersistence::new(&FocusaConfig {
+                data_dir: root.to_string_lossy().into_owned(),
+                ..FocusaConfig::default()
+            })
+            .unwrap()
+        };
+        let reader = reopen();
+        let (saved, cursor) = reader.load_state_with_event_sequence().unwrap().unwrap();
+        assert_eq!((saved.version, cursor), (0, 0));
+        assert_eq!(reader.latest_durable_event_sequence().unwrap(), 0);
+        drop(reader);
+
+        persistence
+            .with_connection_mut(|conn| Ok(conn.execute_batch("DROP TRIGGER reject_snapshot")?))
+            .unwrap();
+        let expected_version = next.version;
+        assert!(expected_version > 0);
+        actor.persist_checkpoint(vec![entry()], next).await.unwrap();
+        let reader = reopen();
+        let (saved, cursor) = reader.load_state_with_event_sequence().unwrap().unwrap();
+        assert_eq!((saved.version, cursor), (expected_version, 1));
+        assert_eq!(reader.latest_durable_event_sequence().unwrap(), 1);
+        drop((actor, reader, persistence));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -31,8 +31,8 @@ grep -F '.unwrap_or(1_000)' "$ROOT/crates/focusa-core/src/runtime/persistence_sq
   || fail "hot CLT projection remains large enough to stall reducer state clones"
 grep -F 'DEFAULT_HOT_HANDLE_LIMIT: usize = 2_048' "$ROOT/crates/focusa-core/src/reference/mod.rs" >/dev/null \
   || fail "ECS handle projection lacks a strict hot-state bound"
-grep -F 'snapshot_payload_bytes()?' "$ACTOR" >/dev/null \
-  || fail "snapshot_bytes still aliases allocated SQLite database bytes"
+grep -E 'let snapshot_bytes = (match )?persistence_for_write\.snapshot_payload_bytes\(\)' "$ACTOR" >/dev/null \
+  || fail "snapshot_bytes does not read the persisted SQLite snapshot payload"
 python3 - "$SERVER" <<'PY'
 import pathlib, sys
 text = pathlib.Path(sys.argv[1]).read_text()
