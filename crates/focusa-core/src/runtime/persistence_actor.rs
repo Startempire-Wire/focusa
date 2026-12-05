@@ -375,7 +375,11 @@ mod tests {
         assert!(metrics.requests_coalesced_total > 0);
         assert_eq!(metrics.failures_total, 0);
         assert!(metrics.snapshot_bytes > 0);
-        assert!(metrics.database_bytes >= metrics.snapshot_bytes);
+        assert_eq!(
+            metrics.snapshot_bytes,
+            persistence.snapshot_payload_bytes().unwrap()
+        );
+        assert!(metrics.database_bytes > metrics.snapshot_bytes);
         assert!(!metrics.last_write_failed);
 
         // Exercise a real SQLite write denial and recovery on the same actor.
