@@ -67,10 +67,15 @@ import {
   getSessionCwd,
   getContinuityId,
   currentAttachmentKey,
+  isSessionBootstrapAttachment,
   promoteCurrentSessionAttachment,
   clearPublishedAttachmentEnvironment,
 } from "./state.js";
-import { loadPersistedRecoveryState } from "./persistence.js";
+import {
+  COMPACTION_PERSISTENCE_ANCHOR_SCHEMA,
+  COMPACTION_PERSISTENCE_ANCHOR_REF_SCHEMA,
+  loadPersistedRecoveryState,
+} from "./persistence.js";
 import { measureNativeSessionPressure, type NativeSessionPressureV1 } from "./session-pressure.js";
 import { queueLifecycleAdvisory, queueStartupReceptionistTurn } from "./lifecycle-advisory.js";
 import { pushDelta } from "./tools.js";
@@ -497,11 +502,11 @@ function queueProjectIdentityBootstrapTurn(
   if (getAttachmentRuntime().vitalInfoPrompted[key]) return;
   const summary = projectRootConfirmationSummary(proposedRoot);
   const prompt = [
-    "Focusa auto-bootstrap: infer the correct project_root for this Pi session now.",
+    "Resolve project identity only when the requested action requires it. Do not start project setup for an authorized ad hoc read, investigation, or conversation.",
     `Current detected root is unsafe/unconfirmed: ${summary}`,
-    "Use Focusa tools and repo evidence first: call focusa_project_identity with the best explicit project_root candidate, then use project_summary/summary_lines to orient.",
+    "For project-required actions, use Focusa and repository evidence to verify the exact candidate before seeking clarification.",
     "If cwd is broad like /root, inspect the session/project context and likely repo folders before asking.",
-    "If multiple plausible project folders remain after inference, ask the operator directly in chat which project folder to bind.",
+    "Ask which project to bind only when the ambiguity blocks the requested action; different repositories may be read without selecting one as the session project.",
     "Do not show modal/select/input UI. Do not perform durable project-aware writes until identity is verified.",
   ].join("\n");
   const outcome = queueLifecycleAdvisory(pi, ctx, {
@@ -824,10 +829,8 @@ async function promptForProjectVerifyIfNeeded(
     );
     const startupBlocked = reason === "session_start" || reason === "session_project_mismatch";
     if (startupBlocked) {
-      getAttachmentRuntime().startupReceptionistActive = true;
-      getAttachmentRuntime().startupReceptionistStartedAt = Date.now();
-      getAttachmentRuntime().startupReceptionistPreviousThinkingLevel = String(pi.getThinkingLevel?.() || "");
-      pi.setThinkingLevel?.("off");
+      const runtime = getAttachmentRuntime();
+      const sessionId = runtime.sessionFrameKey;
       queueStartupReceptionistTurn(pi, ctx, {
         advisoryKey: `${recoveryRef}:receptionist:${getAttachmentRuntime().sessionFrameKey || "no-session"}`,
         advisoryKind: "startup_receptionist",
@@ -845,15 +848,25 @@ async function promptForProjectVerifyIfNeeded(
           "Use plain language only—do not mention HLT, MLG, STG, Workpoint, frontier, quarantine, scope envelopes, or internal Focusa mechanics.",
           "Do not echo internal Focusa advisories, tool routing, packet text, warnings, or planning scratchwork to the operator.",
           "During reception, do not call north-star, utility-card, Workpoint, Trajectory, or broad Focusa bootstrap tools. Use bounded read-only environment/directory inspection first; use project identity only for a specific evidence-backed candidate.",
-          "Ask exactly one friendly, tailored question. Offer choices without forcing setup. If evidence is inconclusive, ask: Would you like me to look for an existing project, start something new, jump straight to a task, or do a quick guided setup to clarify the outcome and constraints?",
+          "If the operator already gave a clear, bounded task, follow it without a setup question. Keep the working objective and its restrictions in view; proceed with permitted read-only work even if no project is bound.",
           "If the operator wants a new project, ask where they want it. Offer two or three evidence-backed base-directory suggestions discovered from the environment, briefly flag system or broad home directories that are poor project homes, and always leave a custom path open without being overbearing.",
           "Do not bind Focusa to cwd or initialize any directory merely because Pi started there.",
           "The optional guided setup is a brief conversational CRIST-style experience, but never name internal frameworks or require it before ordinary help.",
-          "Do not make durable project changes until the operator answers or project identity becomes canonical.",
+          "Ask one tailored question only if there is no actionable request or a consequential ambiguity remains. Offer choices without forcing setup.",
+          "Neither a clear request nor a project match grants durable project changes: require verified scope and authorization for the exact effect.",
         ].join("\n"),
         reason: blockedReason,
         projectRoot,
-        sessionId: getAttachmentRuntime().sessionFrameKey,
+        sessionId,
+      }, {
+        isCurrent: () => getAttachmentRuntime() === runtime &&
+          runtime.sessionFrameKey === sessionId && !runtime.currentAsk?.text.trim(),
+        beforeDispatch: () => {
+          runtime.startupReceptionistActive = true;
+          runtime.startupReceptionistStartedAt = Date.now();
+          runtime.startupReceptionistPreviousThinkingLevel = String(pi.getThinkingLevel?.() || "");
+          pi.setThinkingLevel?.("off");
+        },
       });
     } else if (shouldEmitProjectScopeRecoveryPacket(previous, decision)) {
       queueLifecycleAdvisory(pi, ctx, {
@@ -1136,6 +1149,23 @@ function seedCurrentAskFromPersistedState(ctx: any, data: any) {
   // Frame titles/goals remain orientation context, not substitutes for the
   // original instruction. Missing exact text must use its original source.
   return;
+}
+
+function seedAdHocRequestFromNativeRecovery(anchor: any, recovered: any, sessionId: string): void {
+  const runtime = getAttachmentRuntime();
+  const key = currentAttachmentKey();
+  if (runtime.currentAsk || !isSessionBootstrapAttachment(key) || key?.session_id !== sessionId ||
+      (anchor.schema !== COMPACTION_PERSISTENCE_ANCHOR_SCHEMA &&
+        anchor.schema !== COMPACTION_PERSISTENCE_ANCHOR_REF_SCHEMA) || recovered.sessionId !== sessionId) return;
+  const ask = recovered.currentAsk;
+  if (ask?.sessionRoute !== "ad_hoc" || ask.sessionId !== sessionId || ask.textIsPreview !== false ||
+      ask.kind === "meta" || typeof ask.text !== "string" || !ask.text.trim()) return;
+  // Restore the precise request, not any project binding, grant or Workpoint.
+  runtime.currentAsk = {
+    text: ask.text, kind: ask.kind, sourceTurnId: ask.sourceTurnId,
+    updatedAt: ask.updatedAt, sessionId, sessionRoute: "ad_hoc",
+  };
+  if (recovered.queryScope?.sourceTurnId === ask.sourceTurnId) runtime.queryScope = recovered.queryScope;
 }
 
 async function ensureActiveFrame(ctx: any, sessionId?: string) {
@@ -1553,6 +1583,7 @@ export function registerSession(pi: ExtensionAPI) {
     let persistedStateFound = false;
     let persistedProjectRoot = "";
     let projectMismatchDetected = bindingAmbiguous;
+    let sawNativeRecovery = false;
     for (let i = entries.length - 1; i >= 0; i--) {
       const e = entries[i];
       if (
@@ -1560,7 +1591,15 @@ export function registerSession(pi: ExtensionAPI) {
         (e.customType === "focusa-wbm-state" || e.customType === "focusa-state") &&
         e.data
       ) {
-        const d = loadPersistedRecoveryState(e.data);
+        const anchor = e.data as { sessionId?: string; schema?: string };
+        const d = loadPersistedRecoveryState(anchor);
+        if (!sawNativeRecovery && anchor.sessionId === eventSessionId &&
+            (anchor.schema === COMPACTION_PERSISTENCE_ANCHOR_SCHEMA ||
+              anchor.schema === COMPACTION_PERSISTENCE_ANCHOR_REF_SCHEMA)) {
+          // A newer unreadable anchor must not resurrect an older objective.
+          sawNativeRecovery = true;
+          if (d) seedAdHocRequestFromNativeRecovery(anchor, d, eventSessionId);
+        }
         if (!d) continue;
         const candidateProjectRoot = persistedProjectRootFromState(d);
         const currentProjectRoot = selectedBindingRoot || normalizeProjectRoot(localBinding.projectRoot);
@@ -1618,7 +1657,7 @@ export function registerSession(pi: ExtensionAPI) {
         );
         // The existing identity/continuity owners must be adopted before the
         // request's exact scope is compared; captured input still takes priority.
-        seedCurrentAskFromPersistedState(ctx, d);
+        if (d.currentAsk?.sessionRoute !== "ad_hoc") seedCurrentAskFromPersistedState(ctx, d);
         // Explicitly clear stale pollution — do NOT carry across sessions
         getAttachmentRuntime().localConstraints = [];
         getAttachmentRuntime().localFailures = [];

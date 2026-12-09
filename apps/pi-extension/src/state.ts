@@ -47,6 +47,7 @@ export type PiCurrentAskKind = "question" | "instruction" | "correction" | "meta
 export interface PiCurrentAsk {
   text: string;
   kind: PiCurrentAskKind;
+  sessionRoute?: "ad_hoc";
   sourceTurnId: string;
   updatedAt: number;
   sessionId?: string;
@@ -523,6 +524,17 @@ export function makeSessionBootstrapAttachmentKey(sessionId: string): Attachment
     session_id: boundedSessionId,
     attachment_id: `extension-bootstrap:${boundedSessionId}`,
   };
+}
+
+export function isSessionBootstrapAttachment(key: AttachmentKey | undefined): boolean {
+  if (!key?.session_id) return false;
+  const bootstrap = makeSessionBootstrapAttachmentKey(key.session_id);
+  const scope = key.workstream.root_scope;
+  const expected = bootstrap.workstream.root_scope;
+  return scope.scope_kind === expected.scope_kind && scope.scope_id === expected.scope_id &&
+    scope.root_path === expected.root_path && scope.fingerprint === expected.fingerprint &&
+    key.workstream.continuity_id === bootstrap.workstream.continuity_id &&
+    key.instance_id === bootstrap.instance_id && key.attachment_id === bootstrap.attachment_id;
 }
 
 export function makeAttachmentKey(input: {

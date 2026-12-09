@@ -76,6 +76,9 @@ import {
   setLastTrajectoryClarity,
   getLastProjectVerify,
   getCurrentScopeStore,
+  currentAttachmentKey,
+  isSessionBootstrapAttachment,
+  type PiCurrentAsk,
   getLatestReportSummary,
   setLastStreamLen,
   resetToolUsageBatch,
@@ -1036,7 +1039,47 @@ function cacheSessionKey(): string {
   return getAttachmentRuntime().sessionFrameKey || getContinuityId() || "no-session";
 }
 
+function isCurrentAdHocRequest(
+  key: ReturnType<typeof currentAttachmentKey>, ask: PiCurrentAsk | null,
+): ask is PiCurrentAsk {
+  // The private bootstrap attachment represents no project authority. A real
+  // host, project, or unknown attachment is not an ad hoc fallback.
+  return isSessionBootstrapAttachment(key) && !!ask && ask.sessionId === key?.session_id &&
+    ask.sessionRoute === "ad_hoc" && ask.kind !== "meta" && !!ask.text.trim();
+}
+
+function formatAdHocWorkingObjective(
+  key: ReturnType<typeof currentAttachmentKey>,
+  ask: PiCurrentAsk | null,
+): string {
+  if (!isCurrentAdHocRequest(key, ask)) return "";
+  return [
+    "SESSION ROUTE: goal-directed ad hoc work (working objective, not a project goal or authorization).",
+    `Current operator request (including restrictions): ${JSON.stringify(ask.text)}`,
+    "Proceed with independently permitted bounded work; missing project setup is not a blocker for that work.",
+    "Do not infer permission from a path, working objective, or earlier research. Ask only about consequential ambiguity; promote only the work the operator explicitly selects, through the existing project flow.",
+  ].join("\n");
+}
+
+function projectBrowserScopeBlock(
+  key: ReturnType<typeof currentAttachmentKey>,
+  toolName: string,
+  input: Record<string, unknown>,
+): string | undefined {
+  if (key?.workstream.root_scope.scope_kind !== "project") return undefined;
+  // These UIAI entrypoints can open an unsealed research session or return
+  // unsealed artifacts when no project evidence scope is transmitted.
+  if (!/^(uiai_search|uiai_source_to_markdown|uiai_browser_open|uiai_browser_read|uiai_browser_screenshot|uiai_screenshot)$/.test(toolName)) return undefined;
+  const scope = input.focusa_scope as Record<string, unknown> | undefined;
+  // Leave exact scope and evidence validation to UIAI. Require its project
+  // anchor here so an empty or unrelated envelope cannot select unsealed mode.
+  if ([scope?.project_ref, scope?.project_root].some(ref => typeof ref === "string" && ref.trim())) return undefined;
+  return "This project session needs verified Focusa evidence scope for browser research or capture. Omitting scope cannot turn project work into unsealed ad hoc work.";
+}
+
 function attachCacheSafeFocusSlice(_event: any, messages: any[], text: string): any[] {
+  const adHocObjective = formatAdHocWorkingObjective(currentAttachmentKey(), getAttachmentRuntime().currentAsk);
+  if (adHocObjective) text = `${text}\n${adHocObjective}`;
   const cacheSafeLayoutEnabled = getAttachmentRuntime().cfg?.cacheSafePromptLayoutEnabled !== false;
   const snapshot = cacheSafetyMonitor.captureRequest(cacheSessionKey(), messages, text);
   queueTraceTelemetry({
@@ -2301,6 +2344,9 @@ export function registerTurns(pi: ExtensionAPI) {
     getAttachmentRuntime().currentAsk = {
       text: newTaskText,
       kind: askKind,
+      // Remember how the request was received; a project request must not
+      // become ad hoc merely because project verification is unavailable later.
+      sessionRoute: isSessionBootstrapAttachment(currentAttachmentKey()) ? "ad_hoc" : undefined,
       sourceTurnId,
       updatedAt: Date.now(),
       sessionId: getAttachmentRuntime().sessionFrameKey,
@@ -2972,13 +3018,23 @@ export function registerTurns(pi: ExtensionAPI) {
     const toolName = (event as any).toolName || (event as any).name || "";
     pushToToolUsageBatch(toolName);
 
+    const toolInput = ((event as any).input || (event as any).params || {}) as Record<string, unknown>;
+    const attachment = currentAttachmentKey();
+    const browserScopeBlock = projectBrowserScopeBlock(attachment, toolName, toolInput);
+    if (browserScopeBlock) return { block: true, reason: browserScopeBlock };
+
+    const adHoc = isCurrentAdHocRequest(attachment, getAttachmentRuntime().currentAsk);
     const decision = evaluateWorkpointMutation({
       toolName,
-      toolInput: ((event as any).input || (event as any).params || {}) as Record<string, unknown>,
-      packet: getActiveWorkpointPacket(),
+      toolInput,
+      packet: adHoc ? null : getActiveWorkpointPacket(),
+      // A private research session cannot turn a general shell or file-edit
+      // tool into a read-only capability. Dedicated read tools stay available.
+      env: adHoc ? { FOCUSA_WORKPOINT_MUTATION_ENFORCEMENT: "strict" } : undefined,
       cwd: ctx.cwd,
     });
     if (!decision.block) return undefined;
+    if (adHoc) return { block: true, reason: "Ad hoc research can use dedicated read tools. An unrestricted shell or file mutation requires a verified project action." };
 
     let driftReceipt: any = null;
     let receiptError: string | null = null;

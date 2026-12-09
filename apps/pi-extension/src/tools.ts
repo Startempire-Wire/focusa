@@ -129,6 +129,8 @@ import {
   getToolUsageBatch,
   getCurrentTaskTurnStart,
   currentAttachmentKey,
+  isSessionBootstrapAttachment,
+  promoteCurrentSessionAttachment,
 } from "./state.js";
 import {
   FOCUSA_TOOL_CONTRACTS,
@@ -143,6 +145,7 @@ import {
   scopedQueryParams,
   isWorkstreamKey,
   sameWorkstream,
+  verifiedScopeRefForRoot,
   type ScopedResultEnvelope,
   type WorkstreamKey,
 } from "./scoped-state.js";
@@ -1074,6 +1077,11 @@ function focusaEvidenceCaptureSuggestion(input: {
       attach_to_workpoint: input.attach_to_workpoint ?? true,
     },
   } as any;
+}
+
+function adHocPromotionTargetMissing(params: any): boolean {
+  return isSessionBootstrapAttachment(currentAttachmentKey()) &&
+    (!params.project_root?.trim() || !params.continuity_id?.trim());
 }
 
 function blockedToolResponse(
@@ -6971,6 +6979,12 @@ pi.registerTool({
     async execute(_toolCallId: string, params: any) {
       const action = String(params.action || "status");
       const bindingId = params.remote_binding_id;
+      if (bindingId === undefined && action !== "status" && action !== "preview" && adHocPromotionTargetMissing(params)) {
+        return {
+          content: [{ type: "text", text: "Project setup from an unbound session requires the selected project root and that project's continuity. The ad hoc session does not supply either." }],
+          details: { status: "blocked", canonical: false, failure_class: "promotion_target_required" },
+        };
+      }
       if (bindingId !== undefined && (!bindingId.trim() || !params.project_root ||
           !params.continuity_id?.trim() || (action !== "status" && !params.idempotency_key?.trim()))) {
         return {
@@ -7084,6 +7098,12 @@ pi.registerTool({
     async execute(_toolCallId: string, params: any) {
       const action = String(params.action || "status");
       const bindingId = params.remote_binding_id;
+      if (bindingId === undefined && action !== "status" && action !== "preview" && adHocPromotionTargetMissing(params)) {
+        return {
+          content: [{ type: "text", text: "Project setup from an unbound session requires the selected project root and that project's continuity. The ad hoc session does not supply either." }],
+          details: { status: "blocked", canonical: false, failure_class: "promotion_target_required" },
+        };
+      }
       if (bindingId !== undefined && (!bindingId.trim() || !params.project_root ||
           !params.continuity_id?.trim() || (action !== "status" && !params.idempotency_key?.trim()))) {
         return {
@@ -7109,6 +7129,13 @@ pi.registerTool({
         params.continuity_id || getContinuityId() ||
           (action === "status" ? "" : ensureContinuityId(projectRoot))
       ).trim();
+      const promotionAttachment = action === "commit" && params.confirm === true &&
+        params.takeover !== true && bindingId === undefined ? currentAttachmentKey() : undefined;
+      const promotionBinding = promotionAttachment ? currentProjectBindingDecision() : null;
+      const promotionAsk = promotionAttachment && isSessionBootstrapAttachment(promotionAttachment) &&
+        promotionBinding?.state === "BOUND" &&
+        normalizeProjectRoot(promotionBinding.selected_project_root) === projectRoot
+        ? getAttachmentRuntime().currentAsk : null;
       let result: any;
       if (action === "status") {
         const continuityQuery = continuityId
@@ -7176,6 +7203,25 @@ pi.registerTool({
         : Boolean(body.readiness_receipt?.receipt_id && body.first_workpoint?.canonical === true);
       const canonical = Boolean(result.ok && responseStatus === "ready" && scopeMatches && qualified &&
         body.schema === "focusa.project_genesis.v1");
+      let sessionPromoted = false;
+      let promotionRecoveryRequired = false;
+      if (canonical && promotionAttachment && promotionAsk?.sessionRoute === "ad_hoc" &&
+          promotionAsk.sessionId === promotionAttachment.session_id &&
+          currentAttachmentKey() === promotionAttachment && getAttachmentRuntime().currentAsk === promotionAsk &&
+          currentProjectBindingDecision() === promotionBinding &&
+          body.first_workpoint?.status === "active" && body.first_workpoint.workpoint_id &&
+          body.first_workpoint.workpoint_id === body.readiness_receipt?.workpoint_id &&
+          actualRoot === projectRoot && verifiedScopeRefForRoot(projectRoot)) {
+        try {
+          promoteCurrentSessionAttachment({ projectRoot, continuityId, sessionId: promotionAttachment.session_id });
+          sessionPromoted = true;
+          persistState({ immediate: true });
+        } catch {
+          // A committed Genesis result is not a failed transaction even if
+          // local attachment adoption or persistence needs recovery.
+          promotionRecoveryRequired = true;
+        }
+      }
       const unqualifiedReady = responseStatus === "ready" && !canonical;
       const status = unqualifiedReady
         ? (scopeMatches ? "unqualified_readiness" : "scope_mismatch") : responseStatus;
@@ -7201,6 +7247,8 @@ pi.registerTool({
           },
           failure_class: canonical ? null : (scopeMatches ? "genesis_status_unqualified" : "scope_mismatch"),
           genesis_packet: compactApiEcho(body),
+          session_promoted: sessionPromoted,
+          promotion_recovery_required: promotionRecoveryRequired,
           next_tools: canonical
             ? ["focusa_workpoint_resume", "focusa_trajectory_view"]
             : action !== "status" && staged
