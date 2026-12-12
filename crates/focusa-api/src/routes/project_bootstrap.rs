@@ -358,7 +358,7 @@ async fn apply(
         "genesis":genesis_packet, "remote_created":false, "stack_selected":false, "deployment_selected":false,
         "rollback":{"action":"POST /v1/project/bootstrap/repair repair_action=rollback confirm=true","scope":"created_by_this_transaction only"},
         "recorded_at":Utc::now().to_rfc3339(),
-        "next_action":if status=="ready" {"continue from the active first Workpoint"} else {"complete the bounded Genesis next action"},
+        "next_action":if status=="ready" {project_genesis::SAVED_READY_GUIDANCE} else {"complete the bounded Genesis next action"},
     });
     write_json_atomic(&receipt_path(&root), &receipt).map_err(|error| {
         reject(

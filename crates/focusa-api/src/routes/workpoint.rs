@@ -3947,6 +3947,8 @@ async fn resume(
             "workpoint_id": null,
             "requested_workpoint_id": requested_workpoint_id,
             "warnings": ["no workpoint available to resume"],
+            "remote_binding_id": remote.as_ref().map(|authority| &authority.binding.binding_id),
+            "execution_admission": false,
             "requested_found": requested_workpoint_id.is_none(),
             "scope_found": false,
             "fallback_used": false,
@@ -3962,7 +3964,11 @@ async fn resume(
                 canonical_for_requested_scope: false,
                 canonical_for_fallback_scope: false,
             }),
-            "next_step_hint": "checkpoint the current mission/action before retrying resume"
+            "next_step_hint": if remote.is_some() {
+                "Check the requested Workpoint against the same binding's saved trajectory. Never create a replacement for a wrong ID. If no work was published, check remote Genesis status."
+            } else {
+                "checkpoint the current mission/action before retrying resume"
+            }
         })));
     };
     let mut scope = evaluate_resume_scope(
@@ -4318,6 +4324,28 @@ async fn link_evidence(
         }
         return Err(workpoint_no_active_to_link());
     };
+    // Explicit record IDs never supersede the requesting Workstream, even
+    // when a client omits the optional session identity.
+    if _scope.project_root.as_deref().is_some_and(|root| {
+        record
+            .project_root
+            .as_deref()
+            .map(|s| s.trim_end_matches('/'))
+            != Some(root.trim_end_matches('/'))
+    }) || _scope
+        .continuity_id
+        .as_deref()
+        .is_some_and(|id| record.continuity_id.as_deref() != Some(id))
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "status":"rejected_scope_mismatch", "canonical":false,
+                "failure_class":"scope_mismatch", "field":"evidence_workstream",
+                "next_step_hint":"Resume the requesting project's exact Workpoint before linking evidence. Leave other loops unchanged."
+            })),
+        ));
+    }
     if record_working_subpath_id(&record) != expected_working_subpath_id {
         return Err((
             StatusCode::CONFLICT,

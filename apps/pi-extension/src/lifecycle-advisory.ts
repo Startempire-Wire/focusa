@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
 
-export type LifecycleAdvisoryStatus = "queued" | "skipped_headless" | "failed";
+export type LifecycleAdvisoryStatus = "queued" | "skipped_headless" | "superseded" | "failed";
 
 export type LifecycleAdvisoryInput = {
   advisoryKey: string;
@@ -155,12 +155,14 @@ export function queueLifecycleAdvisory(
 export function queueStartupReceptionistTurn(
   pi: LifecycleAdvisoryPi,
   ctx: any,
-  input: LifecycleAdvisoryInput
+  input: LifecycleAdvisoryInput,
+  controls?: { isCurrent: () => boolean; beforeDispatch: () => void }
 ): LifecycleAdvisoryStatus {
   if (!ctx?.hasUI) {
     appendOutcome(pi, input, "skipped_headless");
     return "skipped_headless";
   }
+  if (controls && !controls.isCurrent()) return "superseded";
   if (scheduledReceptionistTurns.has(input.advisoryKey)) return "queued";
   scheduledReceptionistTurns.add(input.advisoryKey);
 
@@ -173,6 +175,10 @@ export function queueStartupReceptionistTurn(
   let attempts = 0;
   const startWhenIdle = async () => {
     try {
+      if (controls && !controls.isCurrent()) {
+        appendOutcome(pi, input, "superseded");
+        return;
+      }
       attempts += 1;
       if (typeof ctx.isIdle === "function" && !ctx.isIdle()) {
         if (attempts < 40) {
@@ -183,6 +189,17 @@ export function queueStartupReceptionistTurn(
         return;
       }
       const operator = await operatorContextPromise;
+      // The operator can submit a task during the async context lookup.
+      if (controls && !controls.isCurrent()) {
+        appendOutcome(pi, input, "superseded");
+        return;
+      }
+      if (typeof ctx.isIdle === "function" && !ctx.isIdle()) {
+        if (attempts < 40) setTimeout(() => void startWhenIdle(), 250);
+        else appendOutcome(pi, input, "failed", "startup_idle_timeout");
+        return;
+      }
+      controls?.beforeDispatch();
       const resolvedGreeting = receptionistGreeting(operator);
       ctx?.ui?.setWidget?.(
         "focusa-vital",

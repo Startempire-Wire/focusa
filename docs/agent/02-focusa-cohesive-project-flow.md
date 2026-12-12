@@ -26,6 +26,8 @@ A valid project bootstrap and canonical Trajectory are required for governed pro
 | Unfinished outcome | Advance from updated dependencies | Next ready action, owned resolution step, or a precise genuine stop with supported resume trigger. |
 | Whole accepted outcome proven | Settle through its owning authority | Required obligations and relevant in-flight/uncertain effects reconciled; no invented work after completion. |
 
+Saved setup, recovered records, a live session attachment, operation admission and terminal receipts are separate facts. After a restart, verify the original scope and reconcile prior receipts before retrying. A foreign paused loop does not require takeover: use the requesting project's scoped Workpoint checkpoint and evidence routes. A failed note or refused launch affects that operation, not all work. Preserve the original grant, advance independent work and report the specific remaining action. Never create duplicate checkpoints to repair a note.
+
 ## Plain-language system map
 
 - **Project/Scope:** the verified repository or other governed domain, not whatever directory launched the agent.
@@ -81,6 +83,8 @@ After compaction/reload/model or project transitions, read back canonical scoped
 [Spec 187](../187-focusa-autonomous-agentic-flow-state-release-workset-spec.md) is the source workset and release acceptance contract, not a claim that all required behavior is installed. It reuses this journey and the existing loop, scope, credential, recovery and completion owners.
 
 The release contract requires every session to use either an established/fully prepared project with its full trajectory, or an explicitly labelled **ad hoc session with a working objective**. Ad hoc is not goal-less: infer useful goal candidates from current intent and permitted evidence, offer choices for consequential ambiguity, and keep obvious bounded approved work moving without a redundant confirmation. Preserve mode/goals across compaction and link history when explicitly promoting to a project. This is required implementation/consumer acceptance under #672, not permission to bypass current admission or invent an approved goal.
+
+When Pi starts outside a verified project, a clear read-only request takes precedence over startup orientation. Pi keeps the exact request and restrictions in its private session recovery record; that record is not a project goal, attachment, or grant. Use dedicated read tools for unbound investigations: an unrestricted shell is not a read-only capability. Explicit project setup names the selected target and its continuity; it never reuses the private session's fallback identity. On restart, the newest matching native recovery record wins. If it cannot be read, do not substitute an earlier objective. Project browser research and capture require explicit evidence scope; omitting it is not a way to request unsealed ad hoc output. Unsealed research does not become formal evidence on promotion.
 
 Preserve complete intent and accepted purpose; automatically revalidate still-valid durable pre-approval after compaction rather than trusting cached permission or demanding another approval ritual. Discover existing approved credential/tool routes at the point of need. Advance eligible work and verify its actual consumer outcome; queued requests, a model-turn ending, source parity and written context are not mission completion or model-consumption proof. Use suitable capabilities, not every tool indiscriminately.
 

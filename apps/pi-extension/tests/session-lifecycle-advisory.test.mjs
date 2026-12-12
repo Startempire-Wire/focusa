@@ -178,6 +178,30 @@ function input() {
   assert.equal(entries.at(-1).data.status, "failed");
 }
 
+{
+  const sent = [];
+  const entries = [];
+  let hasRequest = false;
+  let dispatchPrepared = false;
+  const pi = {
+    sendMessage: (...args) => sent.push(args),
+    appendEntry: (_type, data) => entries.push(data),
+  };
+  const ctx = { hasUI: true, isIdle: () => true };
+  const controls = {
+    isCurrent: () => !hasRequest,
+    beforeDispatch: () => { dispatchPrepared = true; },
+  };
+  const advisory = { ...input(), advisoryKey: "startup-receptionist:operator-task", advisoryKind: "startup_receptionist" };
+  assert.equal(queueStartupReceptionistTurn(pi, ctx, advisory, controls), "queued");
+  hasRequest = true;
+  await Promise.resolve();
+  assert.deepEqual(sent, [], "the operator task supersedes the scheduled receptionist turn");
+  assert.equal(dispatchPrepared, false, "must not alter thinking level for the operator's turn");
+  assert.equal(entries.at(-1).status, "superseded");
+  assert.equal(queueStartupReceptionistTurn(pi, ctx, advisory, controls), "superseded");
+}
+
 const sessionSource = fs.readFileSync(sessionPath, "utf8");
 assert.doesNotMatch(sessionSource, /\.sendUserMessage\s*\(/);
 assert.equal((sessionSource.match(/queueLifecycleAdvisory\s*\(/g) || []).length, 3);
@@ -185,14 +209,20 @@ assert.match(sessionSource, /project_scope_recovery/);
 assert.match(sessionSource, /pi_unbound_project_advisory_outcome/);
 assert.match(sessionSource, /pi_vital_project_root_advisory_outcome/);
 assert.match(sessionSource, /queueStartupReceptionistTurn/);
-assert.match(sessionSource, /Ask exactly one friendly, tailored question/);
+assert.doesNotMatch(sessionSource, /Ask exactly one friendly, tailored question/);
+assert.match(sessionSource, /follow it without a setup question/);
+assert.match(sessionSource, /proceed with permitted read-only work even if no project is bound/);
+assert.match(sessionSource, /only if there is no actionable request or a consequential ambiguity remains/);
+assert.match(sessionSource, /require verified scope and authorization for the exact effect/);
 assert.match(sessionSource, /preferred address, timezone, and current local time/);
 assert.match(sessionSource, /never assume the operator is new to Focusa/);
 assert.match(sessionSource, /bounded read-only scan/);
 assert.match(sessionSource, /at least two levels deep/);
 assert.match(sessionSource, /cap results at 20/);
 assert.match(sessionSource, /optional guided setup/);
-assert.match(sessionSource, /jump straight to a task/);
+assert.match(sessionSource, /jump directly to a task without setup/);
+assert.match(sessionSource, /Do not start project setup for an authorized ad hoc read/);
+assert.match(sessionSource, /different repositories may be read without selecting one/);
 assert.match(sessionSource, /Older Focusa projects may have no current project marker/);
 assert.match(sessionSource, /git identity\/remotes, Beads, prior Pi sessions, persisted Workpoints/);
 assert.match(sessionSource, /Never initialize, migrate, or add a project marker automatically/);
@@ -207,4 +237,57 @@ assert.match(turnsSource, /startupReceptionistTurn/);
 assert.match(turnsSource, /contextMessages\.slice\(-8\)/);
 assert.match(turnsSource, /Do not append internal Focusa packets/);
 
-console.log("PASS: lifecycle advisories stay non-reentrant while one idle startup receptionist turn is triggered");
+{
+  const ast = ts.createSourceFile(turnsPath, turnsSource, ts.ScriptTarget.Latest, true);
+  const projection = ast.statements.filter((node) => ts.isFunctionDeclaration(node) &&
+    ["isCurrentAdHocRequest", "formatAdHocWorkingObjective"].includes(node.name?.text));
+  assert.equal(projection.length, 2, "use the real Pi route projection");
+  const statePath = path.join(root, "src", "state.ts");
+  const stateAst = ts.createSourceFile(statePath, fs.readFileSync(statePath, "utf8"), ts.ScriptTarget.Latest, true);
+  const bootstrap = stateAst.statements.filter((node) => ts.isFunctionDeclaration(node) &&
+    ["makeSessionBootstrapAttachmentKey", "isSessionBootstrapAttachment"].includes(node.name?.text));
+  const helpers = bootstrap.map(node => node.getText(stateAst).replace(/^export /, "")).join("\n");
+  const js = ts.transpileModule(`${helpers}\n${projection.map(node => node.getText(ast)).join("\n")}`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const { render, makeKey } = vm.runInNewContext(`${js}\n({ render: formatAdHocWorkingObjective, makeKey: makeSessionBootstrapAttachmentKey })`, { process });
+  const key = makeKey("pi-a");
+  const ask = { sessionId: "pi-a", kind: "instruction", sessionRoute: "ad_hoc", text: "Investigate test repos A and B. Do not change either." };
+  const route = render(key, ask);
+  assert.match(route, /goal-directed ad hoc work/);
+  assert.ok(route.includes(ask.text), "preserve the full objective and its restrictions");
+  assert.match(route, /not a project goal or authorization/);
+  const correction = { ...ask, kind: "correction", text: "Only investigate B. Keep it read-only." };
+  assert.ok(render(key, correction).includes(correction.text));
+  assert.ok(!render(key, correction).includes(ask.text), "the current request replaces stale direction");
+  assert.equal(render(undefined, ask), "");
+  assert.equal(render(key, { ...ask, sessionId: "pi-b" }), "");
+  assert.equal(render(key, { ...ask, kind: "meta" }), "");
+  assert.equal(render(key, { ...ask, sessionRoute: undefined }), "", "an unavailable formal route cannot silently become ad hoc");
+  assert.equal(render({ ...key, attachment_id: "not-bootstrap" }, ask), "");
+  assert.equal(render({ ...key, instance_id: "pi-other-process" }, ask), "");
+  for (const scope_kind of ["project", "host"]) {
+    assert.equal(render({ ...key, workstream: { ...key.workstream, root_scope: { scope_kind, scope_id: `${scope_kind}:verified` } } }, ask), "");
+  }
+}
+
+{
+  const ast = ts.createSourceFile(turnsPath, turnsSource, ts.ScriptTarget.Latest, true);
+  const guard = ast.statements.find((node) =>
+    ts.isFunctionDeclaration(node) && node.name?.text === "projectBrowserScopeBlock");
+  const js = ts.transpileModule(guard.getText(ast), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const block = vm.runInNewContext(`${js}\nprojectBrowserScopeBlock`);
+  const project = { workstream: { root_scope: { scope_kind: "project" } } };
+  const privateSession = { workstream: { root_scope: { scope_kind: "host" } } };
+  for (const tool of ["uiai_search", "uiai_source_to_markdown", "uiai_browser_open", "uiai_browser_read", "uiai_browser_screenshot", "uiai_screenshot"]) {
+    assert.match(block(project, tool, {}), /verified Focusa evidence scope/);
+    assert.match(block(project, tool, { focusa_scope: { unrelated: true } }), /cannot turn project work/);
+    assert.equal(block(project, tool, { focusa_scope: { project_ref: "project:fixture" } }), undefined);
+    assert.equal(block(privateSession, tool, {}), undefined);
+  }
+  assert.equal(block(project, "uiai_browser_close", {}), undefined, "cleanup must not require evidence scope");
+}
+
+console.log("PASS: startup yields; ad hoc objectives are isolated; project browser scope cannot be omitted");

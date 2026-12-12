@@ -127,6 +127,25 @@ mod workstream_acceptance {
             .merge(super::super::router())
             .merge(crate::routes::background_jobs::router())
             .with_state(state.clone());
+        let other = tempfile::tempdir().unwrap();
+        let foreign = WorkstreamKey::new(
+            ScopeRef::project(
+                "project:paused-owner",
+                other.path().canonicalize().unwrap(),
+                "Paused owner",
+                "fixture:paused-owner",
+            )
+            .unwrap(),
+            "paused-owner",
+        )
+        .unwrap();
+        let before = {
+            let mut s = state.focusa.write().await;
+            s.work_loop.execution_scope = Some(foreign);
+            s.work_loop.enabled = true;
+            s.work_loop.status = focusa_core::types::WorkLoopStatus::Paused;
+            serde_json::to_value(&s.work_loop).unwrap()
+        };
         let mut receipts = Vec::new();
         let mut checkpoint_ids = Vec::new();
         let sessions = [Uuid::now_v7().to_string(), Uuid::now_v7().to_string()];
@@ -191,6 +210,32 @@ mod workstream_acceptance {
                     resumed["workpoint_id"], checkpoint["workpoint_id"],
                     "{resumed}"
                 );
+                if round == 0 && index == 1 {
+                    let control = crate::routes::work_loop::router().with_state(state.clone());
+                    let (status, denied) = request(
+                        &control,
+                        &root,
+                        continuity,
+                        "/v1/work-loop/resume",
+                        json!({}),
+                    )
+                    .await;
+                    assert_eq!(status, StatusCode::CONFLICT, "{denied}");
+                    assert_eq!(denied["code"], "FOREIGN_EXECUTION_LOOP", "{denied}");
+                    for (workpoint, expected) in
+                        [(&checkpoint_ids[0], false), (&checkpoint_ids[1], true)]
+                    {
+                        let (status, result) = request(
+                            &app, &root, continuity, "/v1/workpoint/evidence/link",
+                            json!({"workpoint_id":workpoint, "target_ref":task,
+                                "result":"Scoped fixture verification", "evidence_ref":"fixture:716"}),
+                        ).await;
+                        assert_eq!(status.is_success(), expected, "{result}");
+                        if !expected {
+                            assert_eq!(result["field"], "evidence_workstream", "{result}");
+                        }
+                    }
+                }
                 let key = attachment(&root, continuity, session);
                 let (status, created) = request(
                     &app,
@@ -249,6 +294,11 @@ mod workstream_acceptance {
             );
             durable_rows.push(serde_json::to_value(row).unwrap());
         }
+        assert_eq!(
+            serde_json::to_value(&state.focusa.read().await.work_loop).unwrap(),
+            before
+        );
+        assert!(state.writer_claims.read().await.is_empty());
         assert_eq!(receipts.len(), 6);
         assert_eq!(checkpoint_ids.len(), 6);
         assert_eq!(backup_names(), backups_before);

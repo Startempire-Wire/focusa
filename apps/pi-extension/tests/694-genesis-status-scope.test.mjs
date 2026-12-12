@@ -59,6 +59,10 @@ const matched = {
   scope_validation: { status: 'verified', scope_kind: 'project_workstream_record', execution_admission: false },
 };
 const valid = await run(matched);
+const historical = await run({ ...matched, next_action: 'continue from the active first Workpoint' });
+assert.match(historical.result.content[0].text, /Saved setup verified only/);
+assert.doesNotMatch(historical.result.content[0].text, /continue from the active first/);
+assert.equal(historical.result.details.execution_admission, false);
 assert.equal(valid.result.details.canonical, true);
 assert.equal(valid.result.details.continuity_id, 'status-a');
 const worktree = `${root}-worktree`;
