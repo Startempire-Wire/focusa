@@ -73,7 +73,8 @@ else
 fi
 
 if rg -n 'focusa-wbm-state" \|\| e\.customType === "focusa-state"' "$SESSION_FILE" >/dev/null 2>&1 \
-  && rg -n 'loadPersistedRecoveryState\(e\.data\)' "$SESSION_FILE" >/dev/null 2>&1 \
+  && rg -n 'const anchor = e\.data as ' "$SESSION_FILE" >/dev/null 2>&1 \
+  && rg -n 'loadPersistedRecoveryState\(anchor\)' "$SESSION_FILE" >/dev/null 2>&1 \
   && rg -n 'const exactRootMatch =' "$SESSION_FILE" >/dev/null 2>&1 \
   && rg -n 'normalizeProjectRoot\(candidateProjectRoot\) === normalizeProjectRoot\(currentProjectRoot\)' "$SESSION_FILE" >/dev/null 2>&1 \
   && rg -n '!exactRootMatch && !sameCanonicalProject' "$SESSION_FILE" >/dev/null 2>&1; then

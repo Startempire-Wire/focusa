@@ -490,6 +490,7 @@ function captureInput(text) {
     setCurrentTaskTurnStart: value => { r.currentTaskTurnStart = value; },
     estimateTokens: value => Math.ceil(value.length / 4),
     getSessionCwd: () => r.sessionCwd, getContinuityId: () => r.continuityId,
+    currentAttachmentKey: () => undefined, isSessionBootstrapAttachment: () => false,
   }, 'undefined');
   return r;
 }

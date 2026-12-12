@@ -1,22 +1,22 @@
 {
   "schema": "focusa.distribution_manifest.v1",
-  "release_version": "0.9.216-dev",
-  "source_commit": "3dd054b8",
-  "generated_at": "2026-11-29T12:18:22.786898Z",
+  "release_version": "0.9.218-dev",
+  "source_commit": "858c26a2d",
+  "generated_at": "2026-12-12T16:41:40.077119Z",
   "digest_contract": "sha256-tree-v1",
   "artifacts": {
-    "Cargo.toml": "sha256:ba4b09162de116a9c51b9ecd9df6fd71285ebfdea4e0c2fafe46f79ed238127a",
-    "apps/pi-extension/package.json": "sha256:3e2ea0a22e4e4d6c3bb35261242e6d4f96aae952130e0233fc56f3bc74a75e1e",
+    "Cargo.toml": "sha256:e0d825a1fc1ef5c8049ece8b822f34c2a1273fa3adf72dde1cb0d1e18650eba2",
+    "apps/pi-extension/package.json": "sha256:e272910cb429780742d6d10288b9304d47ebf630cfce524429ceb8365900fa28",
     "crates/focusa-core/src/hlt_extrapolation.rs": "sha256:2155f36bc42db7be22d2a2895e3cfa8e9fafcaa1744ffb5e84be669bfe175ba8",
     "crates/focusa-core/src/lib.rs": "sha256:2db43071bb500d7b16895a05f62cb6ad6fb572969c228d4e7f22f6e6b1b7dc59",
-    "docs/contracts/spec141/generated-capability-v2/agent-card.json": "sha256:cf69af9e9b0887b3b15e0705a4f04f96a0f5fcdbc7fdabd615584c174d55628d",
+    "docs/contracts/spec141/generated-capability-v2/agent-card.json": "sha256:e80e97dd027a03c607295f9a13e229121947a915750f38354356eb7f6a3cd051",
     "docs/contracts/spec141/generated-capability-v2/mcp-tools.json": "sha256:c2ec673d46c54ea1186b41092624c9f972c442f63b170fd7d2231068d0f81382",
     "docs/contracts/spec141/generated-capability-v2/pi-tools.json": "sha256:427d612c89b9356f651efc48f357499da56c96509bc1627e2b50023ce2879130"
   },
   "components": {
     "rust_runtime": {
       "algorithm": "sha256-tree-v1",
-      "sha256": "sha256:a1d597318c86a5083995d65c0914a1dca89697c8e91c2a93807369f44b90b483",
+      "sha256": "sha256:a51b87ee4269e8b3df0511ec4367ce9893b2887654b6d9fe1ae2e3e2c39a7d69",
       "file_count": 883,
       "source_paths": [
         "Cargo.toml",
@@ -26,8 +26,8 @@
     },
     "pi_extension": {
       "algorithm": "sha256-tree-v1",
-      "sha256": "sha256:cd873ff8cb339b9e569f5dc245683a8c9538d2eaed07c23236bc6cad5d0c7f5e",
-      "file_count": 229,
+      "sha256": "sha256:67f26f5f143f16b50e8a2eda5ff9ec2ff4a6e2f2db172dc8edb50fe78b8c9ad9",
+      "file_count": 231,
       "source_paths": [
         "apps/pi-extension"
       ]
@@ -43,7 +43,7 @@
     },
     "documentation": {
       "algorithm": "sha256-tree-v1",
-      "sha256": "sha256:2559299ce4fb9e7a1e5a7f1d4d38e02b1af29a5a1b79d4f7dbfabe528169298c",
+      "sha256": "sha256:311eac31c0acced925efd6908dfb6de65838522ac727ebdab96442759373f6ba",
       "file_count": 159,
       "source_paths": [
         "AGENTS.md",
@@ -67,7 +67,7 @@
     },
     "installers": {
       "algorithm": "sha256-tree-v1",
-      "sha256": "sha256:c60ba887363abf7ec022d750faa2cb6275e2e20e02fe6d022f8f608b35be5fd6",
+      "sha256": "sha256:35c736f6c02df85ea90e91f9dbc2591c378112c0d3173732ebb275c2d820de02",
       "file_count": 3,
       "source_paths": [
         "scripts/install-focusa.sh",
@@ -128,7 +128,7 @@
     "capability_surfaces": {
       "contract_count": 157,
       "registry_sha256": "sha256:8538e15fd5daefe969c355dccd9122f7a150ff4170e2207bb4066cb1d3ba2513",
-      "agent_card_sha256": "sha256:cf69af9e9b0887b3b15e0705a4f04f96a0f5fcdbc7fdabd615584c174d55628d",
+      "agent_card_sha256": "sha256:e80e97dd027a03c607295f9a13e229121947a915750f38354356eb7f6a3cd051",
       "pi_tools_sha256": "sha256:427d612c89b9356f651efc48f357499da56c96509bc1627e2b50023ce2879130",
       "mcp_tools_sha256": "sha256:c2ec673d46c54ea1186b41092624c9f972c442f63b170fd7d2231068d0f81382",
       "openai_tools_sha256": "sha256:6f7d8f0da1c94ff8afe7631c4688b1b6a805f58aa68e78a62d3422f743f88812",
