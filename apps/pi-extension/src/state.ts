@@ -3800,7 +3800,6 @@ export function adoptPersistedContinuityForSession(data: any, eventSessionId: st
     setLastTrajectoryClarity(null);
     return;
   }
-  getAttachmentRuntime().continuityId = persistedContinuityId;
   const packetProjectRoot = normalizeProjectRoot(packet?.project_root);
   const packetContinuityId = String(packet?.continuity_id || "").trim();
   if (
@@ -3813,6 +3812,7 @@ export function adoptPersistedContinuityForSession(data: any, eventSessionId: st
     packet.status !== "partial" &&
     packet.status !== "rejected_scope_mismatch"
   ) {
+    getAttachmentRuntime().continuityId = persistedContinuityId;
     setActiveWorkpointPacket(
       stampWorkpointPacketForCurrentPiSession(
         revokeWorkpointRequestAuthority(packet, "saved_request_authority_requires_fresh_validation")
@@ -3821,6 +3821,9 @@ export function adoptPersistedContinuityForSession(data: any, eventSessionId: st
     setActiveWorkpointSummary(String(data?.activeWorkpointSummary || ""));
     getAttachmentRuntime().lastWorkpointUpdate = Date.now();
   } else {
+    getAttachmentRuntime().activeFrameGoal = null;
+    getAttachmentRuntime().activeFrameTitle = null;
+    setLastTrajectoryClarity(null);
     setActiveWorkpointPacket(null);
     setActiveWorkpointSummary("");
   }
@@ -4255,17 +4258,21 @@ function boundedObject(value: any, maxBytes: number, fallback: Record<string, an
 function compactWorkpointPacket(packet: any): any {
   const workpoint = packet?.resume_packet?.workpoint || packet?.workpoint || packet || {};
   return {
+    // Preserve the same provenance checked by adoptPersistedContinuityForSession.
+    // Never substitute the caller's session or the adapter's display stamp.
+    session_id: packet?.session_id || packet?.session_identity?.pi_session_id || packet?.session_identity?.session_frame_key || null,
+    status: packet?.status || null,
     workpoint_id: workpoint.workpoint_id || packet?.workpoint_id || null,
     revision: workpoint.revision || packet?.revision || null,
     checkpoint_id: workpoint.checkpoint_id || packet?.checkpoint_id || null,
-    project_root: workpoint.project_root || packet?.project_root || null,
-    continuity_id: workpoint.continuity_id || packet?.continuity_id || null,
+    project_root: packet?.project_root || null,
+    continuity_id: packet?.continuity_id || null,
     mission: trimPersistText(workpoint.mission || packet?.mission || ""),
     current_action: workpoint.current_action || packet?.current_action || null,
     next_slice: trimPersistText(workpoint.next_slice || packet?.next_slice || ""),
     blockers: Array.isArray(workpoint.blockers) ? workpoint.blockers.slice(0, 8) : [],
     evidence_refs: Array.isArray(workpoint.evidence_refs) ? workpoint.evidence_refs.slice(0, 12) : [],
-    canonical: packet?.canonical !== false,
+    canonical: packet?.canonical === true,
   };
 }
 

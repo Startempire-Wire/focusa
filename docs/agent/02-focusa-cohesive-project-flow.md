@@ -26,6 +26,8 @@ A valid project bootstrap and canonical Trajectory are required for governed pro
 | Unfinished outcome | Advance from updated dependencies | Next ready action, owned resolution step, or a precise genuine stop with supported resume trigger. |
 | Whole accepted outcome proven | Settle through its owning authority | Required obligations and relevant in-flight/uncertain effects reconciled; no invented work after completion. |
 
+Saved setup, recovered records, a live session attachment, operation admission and terminal receipts are separate facts. After a restart, verify the original scope and reconcile prior receipts before retrying. A foreign paused loop does not require takeover: use the requesting project's scoped Workpoint checkpoint and evidence routes. A failed note or refused launch affects that operation, not all work. Preserve the original grant, advance independent work and report the specific remaining action. Never create duplicate checkpoints to repair a note.
+
 ## Plain-language system map
 
 - **Project/Scope:** the verified repository or other governed domain, not whatever directory launched the agent.

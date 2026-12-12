@@ -77,6 +77,8 @@ async fn enrich_from_existing_trajectory(
     Some(record.long_term_goal.clone())
 }
 
+pub(super) const SAVED_READY_GUIDANCE: &str = "Saved setup is not live execution authority. Verify the session attachment and current Workpoint in this workstream. Resume verified work or reconcile missing linkage without reinitializing or taking over.";
+
 fn existing_readiness_gate(
     root: &Path,
     req: &ProjectGenesisRequest,
@@ -113,14 +115,16 @@ fn existing_readiness_gate(
             "schema": GENESIS_SCHEMA,
             "status": "coordination_conflict",
             "code": "active_agent_coordination_conflict",
-            "message": "Another project workstream currently owns the active first Workpoint.",
+            "message": "A saved setup record names another workstream. Its current owner and live work have not been verified.",
+            "session_binding": "not_asserted",
+            "execution_admission": false,
             "choices": [
                 "View current work",
                 "Coordinate with that agent",
                 "Take over with confirmation",
                 "Continue read-only"
             ],
-            "next_action": "choose one plain-language coordination option",
+            "next_action": SAVED_READY_GUIDANCE,
             "existing_continuity_id": binding["continuity_id"],
             "requested_continuity_id": req.continuity_id,
         })),
@@ -250,7 +254,7 @@ pub(super) async fn commit(
     packet["coordination_owner"] = json!({"owner_id": owner_id, "workpoint_id": workpoint_id, "status": "active", "internal": true});
     packet["readiness_receipt"] = json!({"receipt_id": stable_id("ready", &root, &req.idempotency_key), "trajectory_id": trajectory_id, "workpoint_id": workpoint_id, "marker_guard": "verified", "recorded_at": Utc::now().to_rfc3339()});
     packet["missing_links"] = json!([]);
-    packet["next_action"] = json!("continue from the active first Workpoint");
+    packet["next_action"] = json!(SAVED_READY_GUIDANCE);
     write_json_atomic(&packet_path(&root), &packet).map_err(|error| {
         reject(
             StatusCode::INTERNAL_SERVER_ERROR,

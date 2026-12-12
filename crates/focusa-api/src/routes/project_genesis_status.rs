@@ -134,6 +134,10 @@ fn inspect(
         // current-workstream readiness; the saved journal itself is untouched.
         result["project_history"] = packet;
     }
+    if canonical && ready {
+        // Override legacy advice on the projection only; replay receipts are immutable.
+        result["next_action"] = json!(super::SAVED_READY_GUIDANCE);
+    }
     result["status_projection_schema"] = json!(STATUS_SCHEMA);
     result["canonical"] = json!(canonical);
     result["requested_scope"] = requested;

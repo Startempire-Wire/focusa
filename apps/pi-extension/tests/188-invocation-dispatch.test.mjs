@@ -68,6 +68,7 @@ const dependencies = {
   getAttachmentRuntime: () => ({ sessionCwd: '/root' }),
   projectAttachmentEnvironment: scope.projectAttachmentEnvironment,
   dispatchBackgroundJob, BackgroundJobToolError,
+  northStarRecoveryTools: () => ['focusa_workpoint_resume'],
   toolResult: (ok, status, message, data) => ({ ok, status, message, data }),
 };
 const sections = [['function backgroundJobErrorDetails(', 'function safeErrorText(']];
@@ -185,8 +186,10 @@ try {
   childFailure = true;
   result = await runSingle(keyA, 'preserved rejection');
   assert.equal(result.ok, false);
-  assert.equal(result.data.failure_class, 'background_job_dispatch_failed');
-  assert.match(result.data.message, /NORTH_STAR_ADMISSION_BLOCKED/);
+  assert.equal(result.data.failure_class, 'north_star_admission_blocked');
+  assert.equal(result.status, 'dispatch_refused');
+  assert.match(result.message, /NORTH_STAR_ADMISSION_BLOCKED/);
+  assert.doesNotMatch(result.message, /source_recovery_test/);
   assert.ok(!JSON.stringify(result).includes('environment-canary'));
   assert.ok(!JSON.stringify(result).includes('fixture-instance-'));
   assert.ok(!JSON.stringify(result).includes('FOCUSA_ATTACHMENT_KEY_V1'));

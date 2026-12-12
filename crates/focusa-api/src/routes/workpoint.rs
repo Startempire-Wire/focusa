@@ -4324,6 +4324,28 @@ async fn link_evidence(
         }
         return Err(workpoint_no_active_to_link());
     };
+    // Explicit record IDs never supersede the requesting Workstream, even
+    // when a client omits the optional session identity.
+    if _scope.project_root.as_deref().is_some_and(|root| {
+        record
+            .project_root
+            .as_deref()
+            .map(|s| s.trim_end_matches('/'))
+            != Some(root.trim_end_matches('/'))
+    }) || _scope
+        .continuity_id
+        .as_deref()
+        .is_some_and(|id| record.continuity_id.as_deref() != Some(id))
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "status":"rejected_scope_mismatch", "canonical":false,
+                "failure_class":"scope_mismatch", "field":"evidence_workstream",
+                "next_step_hint":"Resume the requesting project's exact Workpoint before linking evidence. Leave other loops unchanged."
+            })),
+        ));
+    }
     if record_working_subpath_id(&record) != expected_working_subpath_id {
         return Err((
             StatusCode::CONFLICT,

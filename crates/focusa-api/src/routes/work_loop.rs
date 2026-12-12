@@ -224,9 +224,12 @@ impl FromRequestParts<Arc<AppState>> for WorkLoopScope {
                     "schema": "focusa.work_loop_scope_rejection.v1",
                     "status": "blocked",
                     "failure_class": "scope_mismatch",
+                    "code": "FOREIGN_EXECUTION_LOOP",
+                    "field": "execution_scope",
+                    "operation_scope": "work_loop_control_only",
                     "error": "request WorkstreamKey does not match active Work Loop execution scope",
                     "requested_scope": key,
-                    "active_execution_scope": focusa.work_loop.execution_scope,
+                    "next_step_hint": "Leave the other loop and its budget unchanged. Use the verified requesting project's /v1/workpoint/checkpoint and /v1/workpoint/evidence/link independently; neither endpoint transfers loop ownership.",
                 }),
             });
         }
