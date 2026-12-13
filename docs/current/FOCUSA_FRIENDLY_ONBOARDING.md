@@ -1,6 +1,6 @@
 # Friendly Focusa Onboarding Q
 
-> **Distribution status:** The friendly agent orientation is implemented, but new evaluator/customer installation is release-blocked until Spec 152 authority-issued licensing and Spec 150A lifecycle integration land. Agents must not recommend the legacy self-issued `--eval` flow.
+> **Distribution status:** The friendly agent orientation is implemented. Customer and evaluator distribution requires verified Spec 152 authority-issued licensing and Spec 150A lifecycle integration for the exact offered release. Current bootstrapper source forwards evaluation intent to the authority; this does not establish live end-to-end readiness. Agents must not recommend historical self-issued Evaluation. See [install-site reconciliation](INSTALL_SITE_CUSTOMER_JOURNEY_RECONCILIATION.md).
 
 The **Friendly Focusa Q** should feel like navigation help, not a nag. The goal is a short orientation that helps the model choose the right tool route before it falls back to only `focusa_scratch` / `focusa_decide`.
 
@@ -124,7 +124,7 @@ focusa update plan --json
 curl -fsS https://install.focusa.dev/focusa | bash -s -- --uninstall
 ```
 
-The legacy Bash/PowerShell `--eval` path still exists in current code and historical proof, but it locally self-issues Evaluation. It is deprecated and release-blocked for new evaluator/customer distribution.
+Historical Bash/PowerShell builds used `--eval` for local self-issued Evaluation. That behavior is prohibited. Current repository bootstrapper source forwards evaluation intent to verified-email limited activation (Spec 172), without issuing a local grant. Do not recommend it for a new evaluator until the exact supported release and deployed authority-issued journey have passed their applicable gates.
 
 ### Required target flow
 
