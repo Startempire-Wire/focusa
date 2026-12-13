@@ -5812,7 +5812,10 @@ fn ontology_value_matches_scope(value: &Value, project_root: &str, continuity_id
     root == project_root && continuity == continuity_id
 }
 
-pub(super) fn scoped_ontology_state(focusa: &FocusaState, scope: &ScopeContext) -> Option<FocusaState> {
+pub(super) fn scoped_ontology_state(
+    focusa: &FocusaState,
+    scope: &ScopeContext,
+) -> Option<FocusaState> {
     let project_root = scope.project_root.as_deref()?.trim();
     let continuity_id = scope.continuity_id.as_deref()?.trim();
     if project_root.is_empty() || continuity_id.is_empty() {
