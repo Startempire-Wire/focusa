@@ -1,13 +1,12 @@
 # Install + Purchase Public Status
 
-**Reviewed:** 2026-08-01  
-**Status:** mandatory authority-issued licensing implementation is open and release-blocking for new evaluators/customers.
+**Original review:** 2026-08-01  
+**Source reconciliation:** 2026-12-12  
+**Status:** canonical authority-issued licensing is required; current source and actual deployed installer/customer journey must be verified separately. This review does not remove a distribution or release gate.
 
 ## Current truthful posture
 
-Focusa has public installer, license-status, license-doctor, lifecycle, release, and purchase-explanation surfaces. The current installer also contains a legacy locally self-issued `--eval` path.
-
-That path is no longer an approved evaluator onboarding mechanism.
+Focusa has public installer, license-status, license-doctor, lifecycle, release, and purchase-explanation surfaces. Historical builds contained a locally self-issued `--eval` path, which is not approved. Current repository Unix and PowerShell bootstrapper source forwards Evaluation intent to the authority-issued activation client under Specs 152/172. This source observation does not establish the deployed bytes, supported release, or end-to-end eligibility.
 
 Every official runtime—including Evaluation—must ultimately require:
 
@@ -24,14 +23,14 @@ Missing or invalid license state is recovery-only, not Evaluation.
 
 ## Current public surfaces
 
-- `install.focusa.dev/focusa` — existing installer bootstrap; new evaluator use is blocked until the device-code/signed-lease flow replaces self-issued Evaluation.
+- `install.focusa.dev/focusa` — existing installer bootstrap; verify live bytes, supported release and the authority-issued device-code/signed-lease flow before advertising evaluator readiness.
 - `install.focusa.dev/license` — public license/purchase/manage explanation.
 - `focusa license status` — current local status command; must migrate to the canonical signed-lease state.
 - `focusa license doctor` — current diagnostics; must distinguish legacy local state from verified authority state.
 - `focusa install --preflight --json` — approved non-mutating inspection; does not issue a license or activate Evaluation.
 - public uninstall — approved data-preserving removal.
 
-Target device-code commands and routes are specified in Spec 152 but must not be advertised as shipped until implementation and proof exist.
+Device-code commands and registered facade routes must not be advertised as shipped until the exact release, deployed presenter and real end-to-end proof exist. See [install-site reconciliation](current/INSTALL_SITE_CUSTOMER_JOURNEY_RECONCILIATION.md).
 
 ## Distribution block
 
