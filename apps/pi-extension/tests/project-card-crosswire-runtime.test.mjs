@@ -49,7 +49,8 @@ assert.doesNotMatch(
   "prediction-feed wiring alone cannot claim crosswire=ok"
 );
 
-assert.match(project, /record\.continuity_id\.as_deref\(\) == Some\(id\)/);
+assert.match(project, /let requested_continuity_id = request_scope\.continuity_id\.as_deref\(\);\s+let trajectory_scope_exact = trajectory_record\.is_some_and\(\|record\| \{\s+record\.project_root\.as_deref\(\) == project_root\s+&& record\.continuity_id\.as_deref\(\) == requested_continuity_id\s+\}\);/,
+  "card alignment must match both the requested project and continuity");
 assert.match(project, /let crosswire_status\s*=\s*if trajectory_scope_exact/);
 assert.match(project, /trajectory_revision_aligned/);
 assert.match(project, /"requested_scope": \{"project_root": project_root, "continuity_id": requested_continuity_id\}/);

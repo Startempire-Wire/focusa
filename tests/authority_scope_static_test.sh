@@ -38,8 +38,15 @@ for needle in \
   'missing_continuity_id' \
   'canonical Workpoint/Trajectory selection requires verified project_root + continuity_id' \
   'r.continuity_id.as_deref() == continuity_id.as_deref()' \
-  'record.continuity_id.as_deref() == continuity_id.as_deref()'; do
+  'super::trajectory::active_persisted_trajectory('; do
   rg -n -F "$needle" "$CTX" >/dev/null || fail "Context Cognition exact-scope guard missing $needle"
+done
+for needle in \
+  'trajectory_record_matches_scope(record, &expected_project_root, &expected_continuity_id)' \
+  'record_has_verified_project_anchor(record, project_root)' \
+  'record.continuity_id.as_deref() == Some(continuity_id)' \
+  '&& record.canonical'; do
+  rg -n -F "$needle" "$TRAJECTORY" >/dev/null || fail "Shared trajectory selector missing $needle"
 done
 pass "Context Cognition exact-scope guards present"
 

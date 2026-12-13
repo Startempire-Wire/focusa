@@ -24,10 +24,9 @@ api_loop = read("crates/focusa-api/src/routes/work_loop.rs")
 core_daemon = read("crates/focusa-core/src/runtime/daemon.rs")
 bd_adapter = read("crates/focusa-core/src/work_item/adapters/bd.rs")
 api_server = read("crates/focusa-api/src/server.rs")
-bd_adapter = read("crates/focusa-core/src/work_item/adapters/bd.rs")
 scheduler = read("crates/focusa-core/src/work_item/scheduler.rs")
 cli_manifest = read("crates/focusa-cli/Cargo.toml")
-route_generator = read("scripts/generate-spec152-route-entitlement-table.py")
+route_families = read("scripts/generate-spec152-entitlement-coverage.py")
 route_table = read("crates/focusa-api/src/middleware/entitlement_routes.rs")
 
 # The CLI must use the same canonical /v1 paths mounted by the daemon.
@@ -87,9 +86,15 @@ assert 'get("dependents")' in bd_adapter
 assert "show_values(&query.project_root, &child_ids)" in bd_adapter
 assert '"idempotency-key", &driver_idempotency_key' in api_server
 assert '"idempotency_key": driver_idempotency_key' in api_server
-assert "active.expires_at =" in api_server
-assert "writer_lease_expiry(now)" in api_server
-assert 'std::env::var("FOCUSA_WORK_LOOP_DRIVER_CWD")' in api_server
+# A live child cannot renew an expired writer or select a foreign checkout.
+assert "DriverBinding::resolve(&s, scope)" in api_server
+assert "claims.get(&claim_key)" in api_server
+assert "lease.filter(|lease| lease.expires_at > chrono::Utc::now())" in api_server
+assert "state.pi_rpc_sessions.slot(&binding)" in api_server
+assert "active.expires_at =" not in api_server
+assert "writer_lease_expiry(now)" not in api_server
+assert "FOCUSA_WORK_LOOP_DRIVER_CWD" not in api_server
+assert "let driver_cwd = &project_root;" in api_server
 assert '"cwd": &driver_cwd' in api_server
 assert 'header("x-scope-project-root", &project_root)' in api_server
 assert 'header("x-scope-continuity-id", &continuity_id)' in api_server
@@ -127,8 +132,9 @@ for route in (
     "/v1/work-loop/resume",
     "/v1/work-loop/stop",
 ):
-    assert route in route_generator, route
+    assert route in api_loop, route
     assert f'template: "{route}"' in route_table, route
+assert '"work_loop": "focusa.core.workpoint"' in route_families
 
 # Doctor must fail closed on absent/degraded/empty orchestration contracts.
 for route in (
