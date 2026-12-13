@@ -12,9 +12,26 @@ ROUTES = ROOT / "docs/contracts/spec141/generated-capability-v2/route-classifica
 OPERATIONS = ROOT / "docs/contracts/spec135/generated-contract-v1/operation-registry.json"
 FEATURES = ROOT / "docs/contracts/spec152-feature-registry.v1.yaml"
 OUTPUT = ROOT / "crates/focusa-api/src/middleware/entitlement_routes.rs"
-# Explicit overrides only where segment-based family resolution gives a different feature.
-# Routes whose segment already maps to the correct feature are resolved by inheritance.
+spec = importlib.util.spec_from_file_location("coverage", ROOT / "scripts/generate-spec152-entitlement-coverage.py")
+coverage = importlib.util.module_from_spec(spec); assert spec.loader; spec.loader.exec_module(coverage)
+
+# Existing operator controls and Spec152F base writes require a valid lease,
+# but do not create missions or workpoints. Never infer a quota from the alias.
+BASE_CONTROLS = {
+    "/api/screenshot/settings": "focusa.core.workpoint",
+    "/v1/project/north-star-gate": "focusa.core.mission",
+    "/v1/shutdown": "focusa.core.mission",
+    "/v1/sms/checkpoint": "focusa.core.mission",
+    "/v1/sms/otp/challenges": "focusa.core.mission",
+    "/v1/sms/otp/inject": "focusa.core.mission",
+    "/v1/sms/revoke": "focusa.core.mission",
+    "/v1/sms/send": "focusa.core.mission",
+    "/v1/turns/recent": coverage.FAMILY_FEATURE["turn"],
+}
+
 EXPLICIT_ROUTE_FEATURES = {
+    **BASE_CONTROLS,
+    "/v1/cockpit/projection": "focusa.core.workpoint",
     "/v1/export/run": "focusa.export.packaged",
     "/v1/update/admin": "focusa.update.unattended",
     "/v1/update/apply": "focusa.update.apply",
@@ -34,9 +51,6 @@ def _rest_segment(path):
     parts = path.strip("/").split("/")
     segment = parts[1] if len(parts) > 1 and parts[0] == "v1" else parts[0]
     return segment.replace("-", "_")
-
-spec = importlib.util.spec_from_file_location("coverage", ROOT / "scripts/generate-spec152-entitlement-coverage.py")
-coverage = importlib.util.module_from_spec(spec); assert spec.loader; spec.loader.exec_module(coverage)
 
 
 def requirements():
@@ -71,7 +85,10 @@ def requirements():
             feature = next(iter(features))
             if feature not in buckets:
                 raise ValueError(f"unregistered feature {feature}")
-            result.append((route["path"], feature, buckets[feature]))
+            path = route["path"]
+            if path in BASE_CONTROLS and feature != BASE_CONTROLS[path]:
+                raise ValueError(f"base control feature drift: {path}")
+            result.append((path, feature, None if path in BASE_CONTROLS else buckets[feature]))
     if len({path for path, _, _ in result}) != len(result):
         raise ValueError("duplicate governed route")
     return sorted(result)
@@ -129,6 +146,7 @@ mod tests {{
     #[test]
     fn exact_and_parameterized_routes_match_without_prefix_guessing() {{
         assert!(requirement_for_path("/v1/workpoint/checkpoint").is_some());
+        assert!(requirement_for_path("/v1/cockpit/projection").is_some());
         assert!(requirement_for_path("/not/a/focusa/route").is_none());
         assert!(!template_matches("/v1/items/{{id}}", "/v1/items"));
         assert!(template_matches("/v1/items/{{id}}", "/v1/items/item-1"));

@@ -579,6 +579,13 @@ fn resolve_route_entitlement_policy(method: &Method, path: &str) -> Option<Route
         return Some(policy);
     }
 
+    // The two operator projections have no operation refs. Their table entries
+    // cover the registered writes only, not GET or unsupported methods.
+    match path {
+        "/api/screenshot/settings" if method != Method::PUT => return None,
+        "/v1/turns/recent" if method != Method::POST => return None,
+        _ => {}
+    }
     requirement_for_path(path).and_then(|requirement| {
         feature_to_capability_family(requirement.feature).map(|capability_family| {
             RouteEntitlementPolicy {
@@ -1348,6 +1355,12 @@ mod tests {
         // in the operation registry (required for node activation/recovery).
         let protected_mutations: Vec<(&str, &Method, &str)> = vec![
             (
+                "screenshot_settings",
+                &Method::PUT,
+                "/api/screenshot/settings",
+            ),
+            ("recent_turn_append", &Method::POST, "/v1/turns/recent"),
+            (
                 "workpoint_checkpoint",
                 &Method::POST,
                 "/v1/workpoint/checkpoint",
@@ -1445,6 +1458,13 @@ mod tests {
             "metacog capture must be allowed with active entitlement"
         );
 
+        for (method, path) in [
+            (Method::PUT, "/api/screenshot/settings"),
+            (Method::POST, "/v1/turns/recent"),
+        ] {
+            assert_eq!(route_entitlement_denial(&active_guard, &method, path), None);
+        }
+
         // Recovery routes must also remain available in active state
         assert_eq!(
             route_entitlement_denial(&active_guard, &Method::POST, "/v1/export/run"),
@@ -1516,6 +1536,12 @@ mod tests {
 
         let protected_mutations: Vec<(&str, &Method, &str)> = vec![
             (
+                "screenshot_settings",
+                &Method::PUT,
+                "/api/screenshot/settings",
+            ),
+            ("recent_turn_append", &Method::POST, "/v1/turns/recent"),
+            (
                 "workpoint_checkpoint",
                 &Method::POST,
                 "/v1/workpoint/checkpoint",
@@ -1580,6 +1606,27 @@ mod tests {
                 protected_mutations.len() as u32,
                 "state {state_label}: every protected mutation must emit a denial sentinel"
             );
+        }
+    }
+
+    #[test]
+    fn mixed_operator_routes_require_base_entitlement_only_for_writes() {
+        for (path, method) in [
+            ("/api/screenshot/settings", Method::PUT),
+            ("/v1/turns/recent", Method::POST),
+        ] {
+            let blocked = LicenseGuard::eval(7);
+            assert!(!route_requires_entitlement(&Method::GET, path));
+            assert_eq!(route_entitlement_denial(&blocked, &Method::GET, path), None);
+            assert!(route_entitlement_denial(&blocked, &Method::DELETE, path).is_some());
+            assert!(route_requires_entitlement(&method, path));
+            let policy = resolve_route_entitlement_policy(&method, path).expect(path);
+            assert_eq!(policy.recovery_allowance, RecoveryAllowance::None);
+            assert_eq!(
+                policy.capability_family,
+                focusa_license::CapabilityFamily::BaseFocusa
+            );
+            assert_eq!(policy.limit_bucket, None);
         }
     }
 

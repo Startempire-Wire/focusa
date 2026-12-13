@@ -107,7 +107,7 @@ with tempfile.TemporaryDirectory(prefix="focusa-spec141-") as tmp:
             )
         )
         route_constants = set(
-            re.findall(r'^\s*\.route\(\s*([A-Z][A-Z0-9_]*)\s*,', body, re.M)
+            re.findall(r'\.route\(\s*([A-Z][A-Z0-9_]*)\s*,', body)
         )
         assert route_constants <= constants.keys(), (
             f"{source.relative_to(ROOT)} has unresolved route constants: "
@@ -119,6 +119,9 @@ with tempfile.TemporaryDirectory(prefix="focusa-spec141-") as tmp:
         f"{sorted(constant_route_paths - classified_paths)}"
     )
     assert "/v1/task-plans/mutate" in constant_route_paths
+    assert "/api/screenshot/settings" in constant_route_paths
+    assert methods_by_path["/api/screenshot/settings"] == {"GET", "PUT"}
+    assert methods_by_path["/v1/turns/recent"] == {"GET", "POST"}
 
     assert report["schema"] == "focusa.agent_first_tool_audit.v1"
     assert report["status"] in {"pass", "gaps_found"}

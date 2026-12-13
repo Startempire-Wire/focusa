@@ -118,24 +118,9 @@ def main() -> int:
     route_paths = set()
     for source in rust_api_sources:
         body = ROUTE_CLASSIFIER.without_inline_test_modules(text(source))
-        string_constants = dict(
-            re.findall(
-                r'^\s*(?:pub(?:\([^)]*\))?\s+)?const\s+([A-Z][A-Z0-9_]*)\s*:\s*&str\s*=\s*"([^"]+)"\s*;',
-                body,
-                re.M,
-            )
-        )
-        constant_route_names = re.findall(
-            r'^\s*\.route\(\s*([A-Z][A-Z0-9_]*)\s*,', body, re.M
-        )
-        unresolved = sorted(set(constant_route_names) - string_constants.keys())
-        if unresolved:
-            relative_source = source.relative_to(ROOT)
-            raise ValueError(
-                f"{relative_source}: unresolved route path constants: {', '.join(unresolved)}"
-            )
+        string_constants = ROUTE_CLASSIFIER.route_constants(body, str(source.relative_to(ROOT)))
         route_paths.update(re.findall(r'\.route\(\s*"([^"]+)"', body, re.S))
-        route_paths.update(string_constants[name] for name in constant_route_names)
+        route_paths.update(string_constants.values())
 
     route_classification_path = capability_dir / "route-classification.json"
     route_classification = (

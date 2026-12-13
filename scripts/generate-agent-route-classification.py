@@ -75,6 +75,19 @@ def without_inline_test_modules(body: str) -> str:
     return "".join(result)
 
 
+def route_constants(body: str, relative_source: str) -> dict[str, str]:
+    """Resolve only constants referenced by inline or chained Axum registrations."""
+    constants = dict(re.findall(
+        r'^\s*(?:pub(?:\([^)]*\))?\s+)?const\s+([A-Z][A-Z0-9_]*)\s*:\s*&str\s*=\s*"([^"]+)"\s*;',
+        body, re.M,
+    ))
+    names = set(re.findall(r'\.route\(\s*([A-Z][A-Z0-9_]*)\s*,', body))
+    unresolved = sorted(names - constants.keys())
+    if unresolved:
+        raise ValueError(f"{relative_source}: unresolved route path constants: {', '.join(unresolved)}")
+    return {name: constants[name] for name in sorted(names)}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
@@ -86,25 +99,12 @@ def main() -> int:
     for source in source_files:
         body = without_inline_test_modules(source.read_text(encoding="utf-8", errors="strict"))
         relative_source = str(source.relative_to(ROOT))
-        string_constants = dict(
-            re.findall(
-                r'^\s*(?:pub(?:\([^)]*\))?\s+)?const\s+([A-Z][A-Z0-9_]*)\s*:\s*&str\s*=\s*"([^"]+)"\s*;',
-                body,
-                re.M,
-            )
-        )
-        # Match inline Router::new().route(CONSTANT, ...) as well as chains.
-        constant_route_names = re.findall(r'\.route\(\s*([A-Z][A-Z0-9_]*)\s*,', body)
-        unresolved = sorted(set(constant_route_names) - string_constants.keys())
-        if unresolved:
-            raise SystemExit(
-                f"{relative_source}: unresolved route path constants: {', '.join(unresolved)}"
-            )
+        string_constants = route_constants(body, relative_source)
 
         for path in re.findall(r'\.route\(\s*"([^"]+)"', body, re.S):
             paths.setdefault(path, set()).add(relative_source)
-        for constant_name in constant_route_names:
-            paths.setdefault(string_constants[constant_name], set()).add(relative_source)
+        for path in string_constants.values():
+            paths.setdefault(path, set()).add(relative_source)
 
         # The first verb is known even for a closure; follow chained verbs
         # only across simple handler names so unrelated code cannot add methods.

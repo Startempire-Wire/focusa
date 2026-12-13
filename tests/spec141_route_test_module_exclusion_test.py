@@ -13,6 +13,22 @@ spec.loader.exec_module(module)
 
 
 class TestModuleExclusion(unittest.TestCase):
+    def test_inline_and_chained_constant_routes(self):
+        body = '''
+const INLINE: &str = "/inline";
+pub(crate) const CHAINED: &str = "/chained";
+const UNUSED: &str = "/unused";
+Router::new().route(INLINE, get(read).put(write))
+    .route(CHAINED, post(append))
+#[cfg(test)] mod tests { fn fixture() { router.route(TEST_ONLY, get(read)); } }
+'''
+        self.assertEqual(
+            module.route_constants(module.without_inline_test_modules(body), "fixture.rs"),
+            {"INLINE": "/inline", "CHAINED": "/chained"},
+        )
+        with self.assertRaisesRegex(ValueError, "UNRESOLVED"):
+            module.route_constants("Router::new().route(UNRESOLVED, get(read))", "fixture.rs")
+
     def test_nested_module_literals_and_following_production(self):
         body = r'''
 fn before() { router.route("/before", get(handler)); }
