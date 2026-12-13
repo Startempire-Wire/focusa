@@ -1,8 +1,8 @@
 {
   "schema": "focusa.distribution_manifest.v1",
   "release_version": "0.9.218-dev",
-  "source_commit": "1a6195a83",
-  "generated_at": "2026-12-13T02:01:37.401718Z",
+  "source_commit": "7b87c5ff9",
+  "generated_at": "2026-12-13T04:29:17.362370Z",
   "digest_contract": "sha256-tree-v1",
   "artifacts": {
     "Cargo.toml": "sha256:e0d825a1fc1ef5c8049ece8b822f34c2a1273fa3adf72dde1cb0d1e18650eba2",
@@ -16,7 +16,7 @@
   "components": {
     "rust_runtime": {
       "algorithm": "sha256-tree-v1",
-      "sha256": "sha256:f53972a2a5d97d8041b5127589af370888b374f8014e8dfc96e11a798e44870e",
+      "sha256": "sha256:223a6e79d05ff0faac6b498a3281d449e20613d10b644fe31e4e685c335419bb",
       "file_count": 885,
       "source_paths": [
         "Cargo.toml",
@@ -26,7 +26,7 @@
     },
     "pi_extension": {
       "algorithm": "sha256-tree-v1",
-      "sha256": "sha256:3f35e9a315eaec93501604b4929fbf16518ca975f1d6e77622776a215d32ca2d",
+      "sha256": "sha256:b4a0fdd9f5abad39364bde3851630a646c4fa10f4a0abfee4f6f6efe366f7b4d",
       "file_count": 231,
       "source_paths": [
         "apps/pi-extension"
@@ -43,7 +43,7 @@
     },
     "documentation": {
       "algorithm": "sha256-tree-v1",
-      "sha256": "sha256:48c1ad17b41eab40a266dfeef2d18798cbae953ad7a424f4e9bfda6c83efd7a7",
+      "sha256": "sha256:6927a03b64ec3b89b32786aac4a41ad012ae817a39393e08fc2915e1579e94e9",
       "file_count": 159,
       "source_paths": [
         "AGENTS.md",
