@@ -9,6 +9,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import fs from "node:fs";
 import path from "node:path";
 import { evaluateWorkpointMutation } from "./workpoint-mutation-enforcement.js";
+import { operationRecovery } from "./project-identity-working-context.js";
 import type { PiGoverningPriorKind } from "./state.js";
 import {
   getAttachmentRuntime,
@@ -3051,7 +3052,10 @@ export function registerTurns(pi: ExtensionAPI) {
       cwd: ctx.cwd,
     });
     if (!decision.block) return undefined;
-    if (adHoc) return { block: true, reason: "Ad hoc research can use dedicated read tools. An unrestricted shell or file mutation requires a verified project action." };
+    const root = attachment?.workstream.root_scope;
+    const recovery = operationRecovery(toolName, root?.scope_kind === "project" ? root.root_path : undefined,
+      typeof toolInput.project_root === "string" ? toolInput.project_root : undefined, "tool_admission");
+    if (adHoc) return { block: true, reason: `${recovery.guidance} Ad hoc research can use dedicated read tools. An unrestricted shell or file mutation requires a verified project action.` };
 
     let driftReceipt: any = null;
     let receiptError: string | null = null;
@@ -3073,6 +3077,7 @@ export function registerTurns(pi: ExtensionAPI) {
     const receipt = {
       schema: "focusa.workpoint_mutation_block.v1",
       status: "blocked",
+      recovery,
       attempted_path: decision.attemptedPath || null,
       workpoint_id: decision.workpointId || null,
       checkpoint_ref: decision.checkpointRef || null,

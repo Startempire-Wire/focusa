@@ -23,7 +23,8 @@ test("tool doctor separates executable tools from operator actions", () => {
   const doctor = block(tools, 'name: "focusa_tool_doctor"', 'name: "focusa_agent_prompt"');
   assert.doesNotMatch(doctor, /["']interview["']/);
   assert.match(doctor, /const nextActions/);
-  assert.match(doctor, /action_type: "operator_input_required"/);
+  assert.match(doctor, /action_type: "inspect_existing_project"/);
+  assert.doesNotMatch(doctor, /action_type: "operator_input_required"/);
   assert.match(doctor, /next_actions: nextActions/);
   assert.match(doctor, /tool_readiness:/);
   assert.match(doctor, /daemon_health:/);
@@ -118,8 +119,9 @@ test("project confirmation envelopes never advertise nonexistent interview tool"
     "function scopeRecoveryContext"
   );
   assert.doesNotMatch(confirmationGate, /["']interview["']/);
-  assert.match(confirmationGate, /next_tools: \["focusa_project_identity", "focusa_workpoint_checkpoint"\]/);
-  assert.match(confirmationGate, /action_type: "operator_input_required"/);
+  assert.match(confirmationGate, /next_tools: recovery.next_tools/);
+  assert.match(confirmationGate, /action_type: "inspect_existing_project"/);
+  assert.doesNotMatch(confirmationGate, /operator_input_required|focusa_workpoint_checkpoint/);
 
   const rejection = block(
     workpoint,

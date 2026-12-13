@@ -241,7 +241,7 @@ import {
   readResumeWithPrimaryCompatibility, repairPrepareMarker, stampResumeRequest, verifiedResumeCheckout, workpointMatchesCheckout,
 } from "./workpoint-request-binding.js";
 import { projectBindingAllowsDurableWrites, reconcileProjectBindingDecision } from "./project-binding.js";
-import { resolveCanonicalMarkerProjectRoot } from "./project-identity-working-context.js";
+import { operationRecovery, resolveCanonicalMarkerProjectRoot, resolveProjectIdentityLookupCwd } from "./project-identity-working-context.js";
 import { publishScopedStateChange } from "./scoped-surface-refresh.js";
 import { modelVisibleDiscoveryPayload as renderDiscoveryPayload } from "./tool-discovery-visible.js";
 import { projectEntitlementDecision, type EntitlementDecisionV1 } from "./entitlement-policy-adapter.js";
@@ -2143,11 +2143,13 @@ function projectRootConfirmationGate(projectRoot: string, explicitProjectRoot?: 
   if (explicitProjectRoot || !projectRootConfirmationRequired(projectRoot)) return null;
   const resolution = getLastProjectRootResolution();
   const candidates = resolution?.candidates || [];
+  const root = currentAttachmentKey()?.workstream.root_scope;
+  const recovery = operationRecovery("project scope check", root?.scope_kind === "project" ? root.root_path : undefined, projectRoot, "identity_unverified");
   return {
     content: [
       {
         type: "text",
-        text: `project root confirmation required → ${projectRootConfirmationSummary(projectRoot)}. Ask the operator to confirm the exact project_root before Focusa state writes.`,
+        text: `${projectRootConfirmationSummary(projectRoot)}. ${recovery.guidance}`,
       },
     ],
     details: {
@@ -2158,13 +2160,9 @@ function projectRootConfirmationGate(projectRoot: string, explicitProjectRoot?: 
       project_root: projectRoot,
       project_root_resolution: resolution,
       candidates,
-      next_tools: ["focusa_project_identity", "focusa_workpoint_checkpoint"],
-      next_actions: [
-        {
-          action_type: "operator_input_required",
-          prompt: "Confirm the exact existing project_root, choose new-project Genesis, or resume an authorized handoff.",
-        },
-      ],
+      recovery,
+      next_tools: recovery.next_tools,
+      next_actions: [{ action_type: "inspect_existing_project", prompt: recovery.guidance }],
     },
   } as any;
 }
@@ -2200,7 +2198,7 @@ function scopeRecoveryContext(
   const verifiedProject = projectIdentityVerifiedInPayload(body);
   const cont = continuityId ? ` continuity_id=${continuityId}` : "";
   return {
-    text: `scope recovery → ${verifiedProject ? "verified project, but " : ""}no canonical Focusa packet for project_root=${projectRoot}${cont}; operator steering is authority; create focusa_workpoint_checkpoint for this mission, then retry resume. Store verbose/build/process rules in focusa_scratch, not current_focus.`,
+    text: `scope recovery → ${verifiedProject ? "verified project, but " : ""}no canonical Focusa packet found for project_root=${projectRoot}${cont}. Reconcile the original session and Workstream before creating anything. Continue independent authorized work.`,
     details: {
       source,
       project_root: projectRoot,
@@ -2211,12 +2209,7 @@ function scopeRecoveryContext(
       definition_status: definitionStatus,
       failure_class: failureClass || null,
       operator_steering_is_authority: true,
-      safe_next_tools: [
-        "focusa_workpoint_checkpoint",
-        "focusa_scratch",
-        "focusa_project_verify",
-        "focusa_workpoint_resume",
-      ],
+      safe_next_tools: ["focusa_project_identity", "focusa_project_verify", "focusa_trajectory_view", "focusa_workpoint_resume"],
     },
   };
 }
@@ -5418,11 +5411,11 @@ pi.registerTool({
         );
       if (!sessionScopeSafe)
         recommendations.push(
-          "Session cwd is broad/unsafe; cd to the project folder or pass explicit project_root to project-aware tools."
+          "The launch folder is not a verified project. Inspect each requested root with focusa_project_identity in this session; continue independently permitted work."
         );
       if (projectRootNeedsConfirmation)
         recommendations.push(
-          "REQUIRED FIRST: project root confidence is below 90%; use interview/menu to ask the operator which candidate root is correct before Focusa writes."
+          "Inspect the named project's marker, Git and task history, then verify it in-session. Ask only if multiple plausible roots remain after inspection."
         );
       if (sessionScopeSafe && !projectRootNeedsConfirmation)
         recommendations.push(
@@ -5454,15 +5447,15 @@ pi.registerTool({
         const reason = workpoint.body?.reason || workpoint.body?.status || "no_canonical";
         if (workpointStatus === "not_found") {
           recommendations.push(
-            `Workpoint not_found (reason=${reason}). Run focusa_workpoint_checkpoint with project_root=<current> and continuity_id=<current> to create one before evidence or Focus State writes.`
+            `Workpoint not_found (reason=${reason}). Check the original project, session and continuity before any setup or replacement.`
           );
         } else if (workpointStatus === "blocked" || workpointStatus === "rejected_scope_mismatch") {
           recommendations.push(
-            `Workpoint ${workpointStatus} (reason=${reason}). Verify project scope with focusa_project_identity, then focusa_workpoint_checkpoint in the current scope before continuing.`
+            `Workpoint ${workpointStatus} (reason=${reason}). Verify the original scope and resume its Workpoint. Continue independent authorized work.`
           );
         } else {
           recommendations.push(
-            `No canonical active Workpoint (status=${workpointStatus}, reason=${reason}); run focusa_project_identity then focusa_workpoint_checkpoint/resume before evidence or Focus State writes.`
+            `No canonical active Workpoint (status=${workpointStatus}, reason=${reason}); reconcile identity and scoped resume before evidence or Focus State writes.`
           );
         }
       }
@@ -5484,7 +5477,7 @@ pi.registerTool({
             ? ["focusa_resource_mode"]
             : []),
           ...(!workpoint.ok || !workpointCanonical
-            ? ["focusa_project_identity", "focusa_workpoint_checkpoint", "focusa_workpoint_resume"]
+            ? ["focusa_project_identity", "focusa_project_verify", "focusa_workpoint_resume"]
             : []),
           ...(contractDrift.drift_detected ? ["focusa_agent_runtime_doctor"] : []),
         ])
@@ -5493,9 +5486,8 @@ pi.registerTool({
         !sessionScopeSafe || projectRootNeedsConfirmation
           ? [
               {
-                action_type: "operator_input_required",
-                prompt:
-                  "Confirm the exact existing project_root, choose new-project Genesis, or resume an authorized handoff.",
+                action_type: "inspect_existing_project",
+                prompt: "Inspect existing project evidence and reconcile the requested scope before setup. Ask only about unresolved ambiguity.",
               },
             ]
           : [];
@@ -5844,10 +5836,13 @@ pi.registerTool({
         remote_deploy_root?: string;
       };
       const query = new URLSearchParams();
-      const ambientCwd = normalizeProjectRoot(p.cwd || process.cwd());
-      const markerProjectRoot = resolveCanonicalMarkerProjectRoot(ambientCwd);
-      const requestCwd = p.cwd || (markerProjectRoot ? ambientCwd : getSessionCwd() || process.cwd());
+      const lookupCaller = currentAttachmentKey();
       const requestedProjectRoot = normalizeProjectRoot(p.project_root);
+      const ambientCwd = normalizeProjectRoot(p.cwd || process.cwd());
+      const requestCwd = p.cwd || (requestedProjectRoot
+        ? resolveProjectIdentityLookupCwd({projectRoot: requestedProjectRoot, ambientCwd, persistedIdentity: getLastProjectIdentity()})
+        : resolveCanonicalMarkerProjectRoot(ambientCwd) ? ambientCwd : getSessionCwd() || process.cwd());
+      const markerProjectRoot = p.remote_host ? "" : resolveCanonicalMarkerProjectRoot(requestCwd);
       const authorityProjectRoot = normalizeProjectRoot(
         markerProjectRoot && requestedProjectRoot === ambientCwd
           ? markerProjectRoot
@@ -5917,6 +5912,18 @@ pi.registerTool({
         } as any;
       }
       const identity = body.project_identity || {};
+      const lookupRoot = lookupCaller?.workstream.root_scope;
+      const lookupTarget = requestedProjectRoot || normalizeProjectRoot(p.cwd) || authorityProjectRoot;
+      const lookupMismatch = !!requestedProjectRoot && ![identity.project_root,identity.active_worktree_root,identity.canonical_parent_root]
+        .some(path => normalizeProjectRoot(path) === requestedProjectRoot);
+      if (!result.ok || lookupMismatch || body.binding_decision?.ambiguous || currentAttachmentKey() !== lookupCaller ||
+          !identity.project_root || ["missing", "not_found", "unverified", "mismatch"].includes(identity.status)) {
+        const recovery = operationRecovery("focusa_project_identity", lookupRoot?.scope_kind === "project" ? lookupRoot.root_path : undefined,
+          lookupTarget, result.status === 401 ? "authentication_required" : result.status === 403 ? "access_denied" : "identity_unverified");
+        return {content:[{type:"text",text:recovery.guidance}],details:{ok:false,canonical:false,status:"unverified",
+          endpoint:"/v1/project/identity", failure_class:body.failure_class || recovery.cause, recovery,
+          lookup_status:body.status, next_tools:recovery.next_tools, action_authority_for_current_ask:false}} as any;
+      }
       if (identity && Object.keys(identity).length) {
         // Guard: do not overwrite a verified in-session project identity with a different project's result.
         // After model switch, the session may already hold a valid identity. Overwriting it
@@ -6917,15 +6924,15 @@ pi.registerTool({
         remote_workspace_kind?: string;
         remote_deploy_root?: string;
       };
+      const verifyCaller = currentAttachmentKey();
+      const verifyRoot = verifyCaller?.workstream.root_scope;
+      const attachedRoot = verifyRoot?.scope_kind === "project" ? verifyRoot.root_path : undefined;
+      const requestedRoot = normalizeProjectRoot(p.project_root || p.cwd);
       const payload = {
         ...p,
-        cwd: p.cwd || getSessionCwd() || process.cwd(),
-        persisted_project_root:
-          p.persisted_project_root ||
-          getActiveWorkpointPacket()?.scope?.project_root ||
-          getActiveWorkpointPacket()?.project_root ||
-          getLastProjectRootResolution()?.projectRoot ||
-          getLastProjectIdentity()?.project_root,
+        cwd: p.cwd || (requestedRoot ? resolveProjectIdentityLookupCwd({projectRoot:requestedRoot,
+          ambientCwd:process.cwd(), persistedIdentity:getLastProjectIdentity()}) : getSessionCwd() || process.cwd()),
+        persisted_project_root: p.persisted_project_root || (!requestedRoot || requestedRoot === attachedRoot ? attachedRoot : undefined),
       };
       const result = await focusaFetchDetailed("/project/verify", {
         method: "POST",
@@ -6973,8 +6980,36 @@ pi.registerTool({
         } as any;
       }
       const identity = body.project_identity || {};
-      const verified = body.verification?.verified === true;
-      const verifiedRoot = normalizeProjectRoot(identity.project_root || p.project_root || p.cwd);
+      const verifiedRoot = normalizeProjectRoot(identity.project_root);
+      const verified = result.ok && body.verification?.verified === true && !!verifiedRoot &&
+        !body.binding_decision?.ambiguous && body.status !== "blocked" && body.status !== "ambiguous_project_binding" &&
+        (!p.project_root || requestedRoot === verifiedRoot || requestedRoot === normalizeProjectRoot(identity.active_worktree_root));
+      const currentLookup = currentAttachmentKey() === verifyCaller &&
+        (!attachedRoot || (requestedRoot || attachedRoot) === attachedRoot ||
+          (verifiedRoot === attachedRoot && requestedRoot === normalizeProjectRoot(identity.active_worktree_root)));
+      // A negative check for the active project must still fence stale BOUND
+      // state. A failed lookup of a different project must never replace it.
+      const deniedCurrent = currentLookup && !verified && !!attachedRoot && !p.remote_host &&
+        (!verifiedRoot || verifiedRoot === attachedRoot);
+      if (deniedCurrent) {
+        const decision = reconcileProjectBindingDecision({
+          selectedProjectRoot: attachedRoot, selectedRootSafe: isProjectRootAuthoritySafe(attachedRoot),
+          continuityId: verifyCaller!.workstream.continuity_id, verificationCanonical: false,
+          verificationStatus: String(body.status || "unverified"), daemonAvailable: result.ok,
+          evidenceFreshness: "unknown", ambiguous: body.binding_decision?.ambiguous === true,
+          candidates: body.binding_candidates || [], previousDecision: currentProjectBindingDecision(),
+        });
+        setCurrentProjectBindingDecision(decision);
+      }
+      if (!verified || !currentLookup || (attachedRoot && verifiedRoot !== attachedRoot)) {
+        const recovery = operationRecovery("focusa_project_verify", attachedRoot, requestedRoot || verifiedRoot,
+          verified ? "scope_mismatch" : result.status === 401 ? "authentication_required" : result.status === 403 ? "access_denied" : "identity_unverified");
+        const observation = verified ? "Project verified for inspection only; current attachment unchanged. " : "";
+        return {content:[{type:"text",text:observation + recovery.guidance}], details:{ok:false,canonical:false,
+          status:verified ? "not_attached" : "unverified",endpoint:"/v1/project/verify",verified_for_lookup:verified,
+          failure_class:body.failure_class || (verified ? "scope_mismatch" : recovery.cause),recovery,
+          next_tools:recovery.next_tools,action_authority_for_current_ask:false}} as any;
+      }
       const bindingCandidates = Array.isArray(body.binding_candidates) ? body.binding_candidates : [];
       const selectedCandidate = bindingCandidates.find(
         (candidate: any) => normalizeProjectRoot(candidate?.project_root) === verifiedRoot

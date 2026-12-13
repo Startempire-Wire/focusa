@@ -76,7 +76,39 @@ test('native Pi projects a private ad hoc request and restores it only to its ow
     const result = await nativeRead.execute(`read-${repo}`, { path }, undefined, undefined, runner.createContext());
     assert.ok(result.content.some(item => item.type === 'text' && item.text.includes(content)));
     assert.equal((await effect('write', { path, content: 'unexpected change' }))?.block, true);
-    assert.equal((await effect('bash', { command: 'printf unsafe' }))?.block, true);
+    const refusal = await effect('bash', { command: 'printf private-canary' });
+    assert.equal(refusal?.block, true);
+    assert.match(refusal.reason,/bash: Tool admission refused/);
+    assert.match(refusal.reason,/OS write access and authentication were not tested/);
+    assert.doesNotMatch(refusal.reason,/private-canary|reopen Pi|restart Pi|renewed permission/i);
+    // The denied shell call must not prevent another permitted read in this session.
+    assert.ok(!(await effect('read', {path}))?.block);
+    const continued = await nativeRead.execute(`after-denial-${repo}`,{path},undefined,undefined,runner.createContext());
+    assert.ok(continued.content.some(item=>item.type==='text' && item.text.includes(content)));
+    assert.ok((await context(runner,prompt)).includes(prompt));
+    const marker = join(repoRoot,'.focusa-project.json');
+    const original = JSON.stringify({project_root:repoRoot});
+    writeFileSync(marker,original);
+    const identityTool = extension.tools.get('focusa_project_identity').definition;
+    const reads=[];
+    globalThis.fetch = async url => {
+      const u=new URL(String(url));
+      if(!u.pathname.endsWith('/project/identity')) return new Response('{}',{status:503});
+      reads.push(u.searchParams.get('cwd'));
+      return Response.json({status:'not_found',canonical:false});
+    };
+    const missed=await identityTool.execute(`lookup-${repo}`,{project_root:repoRoot},undefined,undefined,runner.createContext());
+    assert.equal(reads.at(-1),repoRoot);
+    assert.equal(missed.details.recovery.requested_project,repoRoot);
+    assert.equal(missed.details.recovery.current_project,null);
+    assert.equal(missed.details.recovery.cause,'identity_unverified');
+    assert.match(missed.content[0].text,/Git and project-local task history/);
+    assert.ok(!(await effect('read',{path:marker}))?.block);
+    const markerRead=await nativeRead.execute(`marker-${repo}`,{path:marker},undefined,undefined,runner.createContext());
+    assert.ok(markerRead.content.some(item=>item.type==='text' && item.text.includes(repoRoot)));
+    assert.equal(state.attachmentRuntimeRegistry.boundSessionAttachment(first.getSessionId()),undefined);
+    assert.equal(readFileSync(marker,'utf8'),original);
+    globalThis.fetch = async () => new Response('{}',{status:503});
     assert.equal(readFileSync(path, 'utf8'), content);
   }
   const genesis = extension.tools.get('focusa_project_genesis').definition;
@@ -186,6 +218,25 @@ test('native Pi projects a private ad hoc request and restores it only to its ow
     state.persistState({immediate:true});
   });
   const scope = { project_root: project, continuity_id: continuityId, workpoint_id: packet.workpoint_id };
+  const verifier=extension.tools.get('focusa_project_verify').definition;
+  const verify=target=>verifier.execute('reconcile',{project_root:target},undefined,undefined,runner.createContext());
+  const otherRoot=join(dir,'repository-B');
+  const activeDecision=()=>state.runWithAttachmentRuntime(promoted,()=>state.currentProjectBindingDecision());
+  const beforeLookup=activeDecision();
+  for (const [http,cause] of [[401,'authentication_required'],[403,'access_denied'],[404,'identity_unverified']]) {
+    globalThis.fetch=async()=>new Response('{}',{status:http});
+    const deniedLookup=await verify(otherRoot);
+    assert.equal(deniedLookup.details.recovery.cause,cause);
+    assert.equal(deniedLookup.details.recovery.current_project,project);
+    assert.equal(deniedLookup.details.recovery.requested_project,otherRoot);
+    assert.equal(activeDecision(),beforeLookup);
+    assert.equal(state.getAttachmentRuntime(promoted).currentAsk.text,correction);
+  }
+  globalThis.fetch=async()=>Response.json({status:'completed',canonical:true,verification:{verified:true},
+    project_identity:{project_root:otherRoot,active_worktree_root:otherRoot,status:'verified'}});
+  assert.equal((await verify(otherRoot)).details.status,'not_attached');
+  assert.equal(activeDecision(),beforeLookup);
+  assert.equal(state.attachmentRuntimeRegistry.boundSessionAttachment(sessionId),promoted);
   assert.ok(!(await capture({session_id:'new-scoped-session',focusa_scope:scope}))?.block);
   state.attachmentRuntimeRegistry.reset();
   const verified = { canonical:true, project_identity:identity, binding_decision:{selected_project_root:project},
@@ -201,7 +252,10 @@ test('native Pi projects a private ad hoc request and restores it only to its ow
   const restored = state.attachmentRuntimeRegistry.boundSessionAttachment(sessionId);
   assert.equal(restored?.workstream.continuity_id, continuityId, 'same-session verified startup must reuse the saved continuity');
   assert.equal(restored.workstream.root_scope.root_path, project);
-  assert.notEqual(state.getAttachmentRuntime(restored).activeWorkpointPacket?.action_authority_for_current_ask,true);
+  assert.notEqual(state.runWithAttachmentRuntime(restored,()=>state.getActiveWorkpointPacket())?.action_authority_for_current_ask,true);
+  globalThis.fetch=async()=>Response.json({status:'not_found',verification:{verified:false}});
+  assert.equal((await verify(project)).details.ok,false);
+  assert.notEqual(state.runWithAttachmentRuntime(restored,()=>state.currentProjectBindingDecision())?.state,'BOUND');
   globalThis.fetch = async () => new Response('{}', {status:503});
   const anchor = reopened.getEntries().findLast(e => e.type === 'custom' && e.customType === 'focusa-state');
   assert.ok(anchor, 'current objective has a native recovery anchor');
