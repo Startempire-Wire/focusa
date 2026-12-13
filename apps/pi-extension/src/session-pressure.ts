@@ -80,6 +80,8 @@ export function measureNativeSessionPressure(input: {
   adapter?: string;
   sessionFile?: string;
   entries?: any[];
+  /** An already loaded session is not a prospective full-file read. */
+  live?: boolean;
   heapUsedBytes?: number;
   heapLimitBytes?: number;
   measuredAt?: Date;
@@ -119,7 +121,7 @@ export function measureNativeSessionPressure(input: {
   let posture: NativeSessionPressurePosture = "normal";
   let recommendedAction: NativeSessionPressureV1["recommended_action"] = "continue";
 
-  if (sessionBytes >= budgets.native_startup_migration_bytes) {
+  if (!input.live && sessionBytes >= budgets.native_startup_migration_bytes) {
     posture = "oversized_at_start";
     recommendedAction = "refuse_full_load";
   } else if (headroomRatio <= budgets.emergency_headroom_floor) {
@@ -131,7 +133,10 @@ export function measureNativeSessionPressure(input: {
     headroomRatio <= budgets.hard_headroom_floor
   ) {
     posture = "hard_pressure";
-    recommendedAction = "rollover";
+    // Bound further persistence at the existing hard watermark. Disk bytes
+    // alone do not imply heap exhaustion or a need to abandon a live session.
+    recommendedAction = input.live && headroomRatio > budgets.hard_headroom_floor
+      ? "continue" : "rollover";
   } else if (
     sessionBytes >= budgets.native_segment_soft_bytes ||
     focusaCustomBytes >= budgets.focusa_custom_soft_bytes ||

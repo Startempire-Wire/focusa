@@ -70,6 +70,24 @@ A missing frontier means the next action is not admitted. It calls for discovery
 
 For an authorized first preparation, Pi carries the current request, exact checkout and selected provider task into the Workpoint checkpoint. If the committed goal and ledger agree but only the derived marker is missing, the daemon returns `focusa.workpoint_prepare_recovery.v1`. Pi restores the marker through the existing guarded repair route, then retries that checkpoint once with the same key. No repeat setup is needed. Missing intent, an unclear task, a competing writer or an inconsistent history cannot be inferred from another Workstream. Recovery neither changes the accepted goal nor grants execution.
 
+The daemon verifies the current goal against the latest commit in the exact Workstream’s append-only journal. History cursors retain their numeric ordering; a high counter from an earlier daemon process is not proof of a newer commit. A repeated version cannot supply missing fields from an earlier goal. Conflicts, broken ancestry and marker mismatches still require reconciliation.
+
+## Isolation during recovery and reporting
+
+The Context Cognition packet and its compact rendering are advisory context, not continuation authority (see [AUTHORITY_MODEL.md](../current/AUTHORITY_MODEL.md)). Both use the same verified project and Workstream for the Workpoint and trajectory. A missing match omits the corresponding identifier, even if another Workstream is active.
+
+Project cards must filter frames, decisions, outcomes and counts before ranking or truncating. Without an exact verified project and Workstream, use identity guidance only. Unattributed legacy outcomes and weights are retained for audit, not used as training data for a new Workstream. A historical trajectory is an explicit advisory read, never automatic compaction or current-goal input.
+
+Compaction belongs to the initiating attachment. Recheck the current request, session, Workstream and working subpath before delivering mission text. A delayed reply must not clear another attachment's recovery. A paused foreign loop is not a missing local task: leave its lease and budget untouched. Never infer an execution assignment from a global current task or the first ready Bead. A scoped checkpoint does not prove the requester has a running loop.
+
+Session discovery is not an attachment. The legacy `POST /v1/session/bind` route returns `bound: false` (400 for invalid scope, 501 otherwise). Resume in the native adapter and verify the attached project, Workstream and Workpoint before execution.
+
+Pi driver custody is keyed by Workstream, checkout-qualified writer claim, root task and Workpoint. A supervisor heartbeat cannot re-enable a disabled loop, reset its budget or renew an expired lease from process liveness. Prompt and status context must come from the execution Workstream, not the daemon’s active frame.
+
+The North Star gate and trajectory guard require an exact Workstream, even when only one projection remains. The guard, summary and admission check use the same scope. Full summaries show evidence only from the Workpoint linked to that trajectory.
+
+Trajectory requests reject conflicting project, Workstream or calling-session selectors before reading or persisting records. History needs an explicit Workstream or the caller’s matching Workstream header. An empty history stays empty. A session filter applies before pagination; an explicit cross-session fallback never crosses Workstreams. The legacy project-wide latest goal field is null.
+
 ## Request-local resume contract
 
 Normally omit `current_ask` in `focusa_workpoint_resume`: the adapter forwards the current instruction. If supplied, it must exactly match the captured current operator ask; do not summarize it. `resume_evaluated_different_ask` can be an input/provenance mismatch even when the daemon reply is canonical. Inspect this before inferring a broken mission or missing consent.
@@ -112,6 +130,12 @@ Partial draft proposals remain available. Historical reducer/replay semantics re
 For `WORKPOINT_FRONTIER_MISSING`, inspect the expanded daemon response's `workpoint_linkage.admission_gaps`, linkage status and lifecycle stage before accepting a generic scope-mismatch summary as the diagnosis. A linked legacy record with only `lifecycle_stage_missing` differs from a foreign or unknown Workstream binding. Discover the installed, explicitly confirmed append-only lifecycle repair if advertised; preserve the original record and never execute its stale next-slice just because structural repair succeeds. Then reconcile the current instruction and proposed successor.
 
 Generic `--lifecycle-action` help is not proof that a particular command implements repair. If the installed version lacks the required operation, use the approved trusted release/update path; never hand-replace a daemon or invent a stage flag. Keep independently permitted preparation advancing and retain the exact missing capability as an owned resolution requirement.
+
+### Compaction and continuation
+
+After a process restart, recovery saves continue above the retained generation for that project and native session. The native anchor references the committed revision and digest. A retained file is not permission to resume its task; verify the current attachment and Workpoint independently.
+
+Pi owns native compaction and retry. Focusa may request one summary at a supported safe boundary; a native attempt, aborted turn, or queued input suppresses competing requests. Cost estimates gate optional requests only. The effective window, not a catalog maximum or account name alone, determines safety: Codex and numbered Codex accounts with a verified million-token window use a 500,000-token cap in place of the default 256,000, subject to tighter custom limits and headroom. Smaller windows keep their existing limits. A large append-only transcript bounds optional persistence; it does not require an already running session with healthy heap to roll over. Startup loading and real memory pressure retain independent guards.
 
 ## What is and is not a blocker
 

@@ -56,7 +56,7 @@ test("session_compact is network-free and returns before background verification
   assert.equal(handler.includes("focusaFetch("), false);
   assert.match(handler, /focusa-compaction-verification-pending/);
   assert.match(handler, /setTimeout\(\(\) =>/);
-  assert.match(handler, /runPostCompactionVerification\(event, ctx\)/);
+  assert.match(handler, /runPostCompactionVerification\(event, ctx, runtime, slot\)/);
 });
 
 test("normal lifecycle uses one prepare and one verify RPC", () => {

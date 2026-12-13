@@ -120,19 +120,19 @@
       "family": "account_recovery",
       "treatment": "always_available",
       "mutation_class": "mutation",
-      "route": "POST /v1/pairing/start"
+      "route": "POST /v1/device/pair/start"
     },
     "focusa.pairing.revoke": {
       "family": "account_recovery",
       "treatment": "always_available",
       "mutation_class": "mutation",
-      "route": "POST /v1/pairing/revoke"
+      "route": "POST /v1/device/pair/revoke"
     },
     "focusa.pairing.list": {
       "family": "account_recovery",
       "treatment": "always_available",
       "mutation_class": "read",
-      "route": "GET /v1/pairing/devices"
+      "route": "GET /v1/device/pair/list"
     },
     "focusa.connect.test": {
       "family": "account_recovery",
@@ -150,7 +150,7 @@
       "family": "account_recovery",
       "treatment": "stable_security_allowance",
       "mutation_class": "mutation",
-      "route": "POST /v1/update/install"
+      "route": "POST /v1/update/apply"
     },
     "focusa.debug.bundle.copy": {
       "family": "account_recovery",
@@ -171,11 +171,11 @@
     {"desktop_action_id":"desktop.dialog.close","action_class":"navigation_display","canonical_operation_id":null,"description":"Close a desktop dialog; local UI, no daemon call."},
     {"desktop_action_id":"desktop.license.status","action_class":"recovery_account","canonical_operation_id":"focusa.license.status","description":"Refresh entitlement posture via GET /v1/license/status."},
     {"desktop_action_id":"desktop.connect.test","action_class":"recovery_account","canonical_operation_id":"focusa.connect.test","description":"Probe daemon health via GET /v1/health."},
-    {"desktop_action_id":"desktop.pairing.start","action_class":"recovery_account","canonical_operation_id":"focusa.pairing.start","description":"Start device pairing via POST /v1/pairing/start."},
-    {"desktop_action_id":"desktop.pairing.revoke","action_class":"recovery_account","canonical_operation_id":"focusa.pairing.revoke","description":"Revoke a paired device via POST /v1/pairing/revoke."},
-    {"desktop_action_id":"desktop.pairing.list","action_class":"recovery_account","canonical_operation_id":"focusa.pairing.list","description":"List paired devices via GET /v1/pairing/devices."},
+    {"desktop_action_id":"desktop.pairing.start","action_class":"recovery_account","canonical_operation_id":"focusa.pairing.start","description":"Start device pairing via POST /v1/device/pair/start."},
+    {"desktop_action_id":"desktop.pairing.revoke","action_class":"recovery_account","canonical_operation_id":"focusa.pairing.revoke","description":"Revoke a paired device via POST /v1/device/pair/revoke."},
+    {"desktop_action_id":"desktop.pairing.list","action_class":"recovery_account","canonical_operation_id":"focusa.pairing.list","description":"List paired devices via GET /v1/device/pair/list."},
     {"desktop_action_id":"desktop.update.check","action_class":"recovery_account","canonical_operation_id":"focusa.update.check","description":"Check for signed update via GET /v1/update/notifications."},
-    {"desktop_action_id":"desktop.update.install","action_class":"recovery_account","canonical_operation_id":"focusa.update.install","description":"Install signed update via POST /v1/update/install; stable security allowance."},
+    {"desktop_action_id":"desktop.update.install","action_class":"recovery_account","canonical_operation_id":"focusa.update.install","description":"Install signed update via POST /v1/update/apply; stable security allowance."},
     {"desktop_action_id":"desktop.debug.bundle.copy","action_class":"recovery_account","canonical_operation_id":"focusa.debug.bundle.copy","description":"Copy debug bundle to clipboard for diagnostics."},
     {"desktop_action_id":"desktop.connection.save","action_class":"recovery_account","canonical_operation_id":"focusa.connection.save","description":"Save a connection URL to presenter-local preference storage."},
     {"desktop_action_id":"desktop.project.identity.verify","action_class":"canonical_operation","canonical_operation_id":"focusa.project.identity.verify","description":"Verify active project binding via GET /v1/project/identity."},
@@ -187,7 +187,7 @@
     {"desktop_action_id":"desktop.sync.peers.add","action_class":"canonical_operation","canonical_operation_id":"focusa.sync.peers.add","description":"Add a sync peer via POST /v1/sync/peers."},
     {"desktop_action_id":"desktop.sync.pull","action_class":"canonical_operation","canonical_operation_id":"focusa.sync.pull","description":"Pull sync data from peer via POST /v1/sync/pull/{peer_id}."},
     {"desktop_action_id":"desktop.first_run.discover","action_class":"recovery_account","canonical_operation_id":"focusa.connect.test","description":"First-run daemon discovery probe via GET /v1/health."},
-    {"desktop_action_id":"desktop.first_run.pair","action_class":"recovery_account","canonical_operation_id":"focusa.pairing.start","description":"First-run device pairing via POST /v1/pairing/start."},
+    {"desktop_action_id":"desktop.first_run.pair","action_class":"recovery_account","canonical_operation_id":"focusa.pairing.start","description":"First-run device pairing via POST /v1/device/pair/start."},
     {"desktop_action_id":"desktop.first_run.verify_project","action_class":"canonical_operation","canonical_operation_id":"focusa.project.identity.verify","description":"First-run project binding verification via GET /v1/project/identity."},
     {"desktop_action_id":"desktop.first_run.verify_workpoint","action_class":"canonical_operation","canonical_operation_id":"focusa.workpoint.current.verify","description":"First-run workpoint verification via GET /v1/workpoint/current."}
   ],

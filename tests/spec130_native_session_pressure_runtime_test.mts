@@ -98,6 +98,15 @@ try {
   );
   assert(oversized.recommended_action === "refuse_full_load", "oversized action mismatch");
 
+  const live = { live: true, sessionFile: oversized.native_session_ref, heapLimitBytes: heapLimit };
+  const healthy = measureNativeSessionPressure({ ...live, heapUsedBytes: 512 * MIB });
+  assert(healthy.posture === "hard_pressure" && healthy.recommended_action === "continue",
+    "disk watermark must bound persistence without forcing live rollover");
+  const strained = measureNativeSessionPressure({ ...live, heapUsedBytes: heapLimit * 0.85 });
+  assert(strained.recommended_action === "rollover", "live heap guard lost");
+  const critical = measureNativeSessionPressure({ ...live, heapUsedBytes: heapLimit * 0.95 });
+  assert(critical.recommended_action === "stream_migrate", "live emergency guard lost");
+
   const emergency = measureNativeSessionPressure({
     adapter: "pi",
     sessionFile: fixture("emergency.jsonl", 1 * MIB),

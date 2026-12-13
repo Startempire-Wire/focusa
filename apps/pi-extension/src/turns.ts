@@ -8,7 +8,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import fs from "node:fs";
 import path from "node:path";
-import { prewarmCompactionPolicy } from "./compaction-policy-adapter.js";
 import { evaluateWorkpointMutation } from "./workpoint-mutation-enforcement.js";
 import type { PiGoverningPriorKind } from "./state.js";
 import {
@@ -698,15 +697,7 @@ function trajectoryViewMatchesCurrentScope(view: any): boolean {
   ) {
     return false;
   }
-  if (trajectory.fallback_prior_project_trajectory === true) {
-    const sourceContinuity = String(trajectory.fallback_source_continuity_id || "").trim();
-    return Boolean(
-      receipt.status === "verified_same_project_fallback" &&
-        sourceContinuity &&
-        sourceContinuity !== current.continuityId &&
-        receiptContinuity === sourceContinuity
-    );
-  }
+  if (trajectory.fallback_prior_project_trajectory === true) return false;
   return receipt.status === "verified_exact" && receiptContinuity === current.continuityId;
 }
 
@@ -964,11 +955,13 @@ async function getTrajectoryFocusSliceLines(): Promise<string[]> {
     const params = new URLSearchParams();
     params.set("mode", "summary");
     params.set("project_root", root);
-    params.set("allow_prior_project_trajectory", "true");
+    params.set("allow_prior_project_trajectory", "false");
     if (getAttachmentRuntime().sessionFrameKey)
       params.set("session_id", getAttachmentRuntime().sessionFrameKey);
     params.set("continuity_id", scope.continuityId);
+    const store = getCurrentScopeStore();
     const view = await focusaFetch(`/trajectory/view?${params.toString()}`);
+    if (!store || store !== getCurrentScopeStore()) return [];
     const lines = formatTrajectoryFocusSlice(view);
     return lines.length ? lines : formatTrajectoryFallbackFocusSlice(root, "empty_trajectory_view");
   } catch {
@@ -2764,7 +2757,6 @@ export function registerTurns(pi: ExtensionAPI) {
   // ── model_select (§37.8) ──────────────────────────────────────────────────
   pi.on("model_select", async (event, ctx) => {
     if (!getAttachmentRuntime().focusaAvailable) return;
-    await prewarmCompactionPolicy(ctx, getAttachmentRuntime().cfg).catch(() => undefined);
     const model = (event as any).model;
     getAttachmentRuntime().activeContextWindow =
       model?.contextWindow || getAttachmentRuntime().activeContextWindow;

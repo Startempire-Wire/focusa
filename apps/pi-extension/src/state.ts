@@ -3545,11 +3545,19 @@ export async function refreshTrajectoryClarityLifecycle(
   const query = new URLSearchParams();
   query.set("mode", "summary");
   query.set("project_root", projectRoot);
-  query.set("allow_prior_project_trajectory", "true");
-  if (getAttachmentRuntime().sessionFrameKey) query.set("session_id", getAttachmentRuntime().sessionFrameKey);
+  const callerKey = currentTrajectoryCacheKey();
+  const caller = getAttachmentRuntime();
+  const originalStore = getCurrentScopeStore();
+  if (!callerKey || !originalStore || originalStore.identity.rootPath !== projectRoot ||
+      originalStore.identity.continuityId !== continuityId) return null;
+  const stillCurrent = () => getAttachmentRuntime() === caller && currentTrajectoryCacheKey() === callerKey &&
+    getCurrentScopeStore() === originalStore;
+  query.set("allow_prior_project_trajectory", "false");
+  query.set("session_id", caller.sessionFrameKey!);
   query.set("continuity_id", continuityId);
   try {
     const view = await focusaFetch(`/trajectory/view?${query.toString()}`);
+    if (!stillCurrent()) return null;
     const projectIdentity = view?.project_identity || {};
     const projectIdentityApi = projectIdentity?.project_identity_api || {};
     const scopeRef = projectIdentity?.scope_ref || projectIdentityApi?.scope_ref || {};
@@ -3580,17 +3588,8 @@ export async function refreshTrajectoryClarityLifecycle(
     ) {
       throw new Error("trajectory_scope_verification_failed");
     }
-    if (view?.trajectory?.fallback_prior_project_trajectory === true) {
-      const sourceContinuity = String(view?.trajectory?.fallback_source_continuity_id || "").trim();
-      if (
-        receipt?.status !== "verified_same_project_fallback" ||
-        !sourceContinuity ||
-        sourceContinuity === expectedScope.continuity_id ||
-        String(receipt?.continuity_id || "").trim() !== sourceContinuity
-      ) {
-        throw new Error("trajectory_fallback_source_invalid");
-      }
-    } else if (
+    if (
+      view?.trajectory?.fallback_prior_project_trajectory === true ||
       receipt?.status !== "verified_exact" ||
       String(receipt?.continuity_id || "").trim() !== expectedScope.continuity_id
     ) {
@@ -3672,8 +3671,9 @@ export async function refreshTrajectoryClarityLifecycle(
       canonical: snapshot.canonical,
       degraded: snapshot.degraded,
     });
-    return snapshot;
+    return getLastTrajectoryClarity();
   } catch {
+    if (!stillCurrent()) return null;
     setLastTrajectoryClarity({
       reason,
       status: "unavailable",
@@ -4476,7 +4476,7 @@ export function persistState(options?: { immediate?: boolean }): void {
 
   if (semanticChanged) {
     const revision = getAttachmentRuntime().persistRevision + 1;
-    let sidecar: { key: string; bytes: number };
+    let sidecar: ReturnType<typeof writeRecoverySidecar>;
     try {
       sidecar = writeRecoverySidecar(recoveryState, semanticDigest, revision);
     } catch (error) {
@@ -4491,7 +4491,7 @@ export function persistState(options?: { immediate?: boolean }): void {
     }
 
     getAttachmentRuntime().lastPersistHash = semanticDigest;
-    getAttachmentRuntime().persistRevision = revision;
+    getAttachmentRuntime().persistRevision = sidecar.revision;
     getAttachmentRuntime().lastPersistSidecarKey = sidecar.key;
     getAttachmentRuntime().lastPersistSidecarBytes = sidecar.bytes;
     getAttachmentRuntime().pendingPersistAnchor = true;
@@ -5019,9 +5019,12 @@ export function setActiveWorkpointSummary(summary: string): void {
 /** PI-04: Get lastTrajectoryClarity from the typed scope store only. */
 function currentTrajectoryCacheKey(): string {
   const caller = currentAttachmentKey();
-  return caller?.workstream.root_scope.scope_kind === "project"
-    ? JSON.stringify([caller, verifiedResumeCheckout(getAttachmentRuntime())?.id || "primary"])
-    : "";
+  const runtime = getAttachmentRuntime();
+  const checkout = verifiedResumeCheckout(runtime);
+  return caller?.workstream.root_scope.scope_kind === "project" && checkout &&
+    caller.session_id === runtime.sessionFrameKey && caller.workstream.continuity_id === runtime.continuityId &&
+    normalizeProjectRoot(caller.workstream.root_scope.root_path) === normalizeProjectRoot(checkout.projectRoot)
+    ? JSON.stringify([caller, checkout.id]) : "";
 }
 
 export function getLastTrajectoryClarity(): Record<string, any> | null {
@@ -5062,15 +5065,9 @@ function trajectorySnapshotMatchesStore(snapshot: Record<string, any>, store: Ty
   ) {
     return false;
   }
-  if (snapshot?.fallback_prior_project_trajectory === true) {
-    const sourceContinuity = String(snapshot?.fallback_source_continuity_id || "").trim();
-    return Boolean(
-      receipt?.status === "verified_same_project_fallback" &&
-        sourceContinuity &&
-        sourceContinuity !== store.identity.continuityId &&
-        String(receipt?.continuity_id || "").trim() === sourceContinuity
-    );
-  }
+  if (snapshot?.fallback_prior_project_trajectory === true ||
+      (snapshot?.caller_cache_key && snapshot.caller_cache_key !== currentTrajectoryCacheKey()) ||
+      (projectIdentity.continuity_id && projectIdentity.continuity_id !== continuityId)) return false;
   return (
     receipt?.status === "verified_exact" &&
     String(receipt?.continuity_id || "").trim() === store.identity.continuityId

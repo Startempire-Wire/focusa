@@ -2,6 +2,7 @@
 """Spec104 remaining singleton closure static proof (non-building)."""
 
 from pathlib import Path
+import re
 
 ROOT = Path(__file__).resolve().parents[1]
 api = ROOT / "crates/focusa-api/src/routes"
@@ -24,9 +25,13 @@ for symbol in [
     "PRESSURE_LAST_ACTIVE",
     "RESPONSE_SIZE_SAMPLES",
 ]:
-    idx = bounded.index(f"static {symbol}")
-    decl = bounded[idx : idx + 180]
-    assert "BTreeMap<String" in decl
+    # Check the declared type only. A neighbouring map initializer is not proof.
+    decl = bounded.split(f"static {symbol}:", 1)[1].split("=", 1)[0]
+    if symbol == "RESPONSE_SIZE_SAMPLES":
+        alias = re.search(r"\btype ResponseSizeSamples\s*=\s*([^;]+);", bounded)
+        assert alias, symbol
+        decl = decl.replace("ResponseSizeSamples", alias.group(1))
+    assert re.match(r"LazyLock<Mutex<BTreeMap<String,", re.sub(r"\s+", "", decl)), symbol
 assert bounded.count("host_runtime_scope_key()") >= 10
 
 # Metacognition has no singleton store and no global runtime/metacognition dir.

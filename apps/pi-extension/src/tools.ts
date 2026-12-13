@@ -1031,6 +1031,22 @@ function cachedToolTrajectoryLadder(
   return candidates.find(toolTrajectoryLadderMatchesCaller) || null;
 }
 
+function projectCardMatchesCaller(body: any, caller: ReturnType<typeof currentAttachmentKey>, checkout: ReturnType<typeof verifiedResumeCheckout>): boolean {
+  const scope = body?.context_scope;
+  if (!caller || caller.workstream.root_scope.scope_kind !== "project" || !checkout ||
+      body?.schema !== "focusa.project_card.v1" || scope?.schema !== "focusa.project_card_context_scope.v1" ||
+      !scope.session_id || scope.session_id !== caller.session_id || scope.working_subpath_id !== checkout.id ||
+      scope.continuity_id !== caller.workstream.continuity_id ||
+      scope.project_root !== caller.workstream.root_scope.root_path || scope.project_root !== checkout.projectRoot ||
+      body.project_identity?.project_root !== scope.project_root) return false;
+  const frames = body.prior_session_context?.recent_frames ?? [];
+  const outcomes = body.prior_session_context?.recent_algorithm_outcomes ?? [];
+  if (!Array.isArray(frames) || !Array.isArray(outcomes)) return false;
+  return [...frames, ...outcomes, body.trajectory, body.active_workpoint].every(record => record == null ||
+    (record.project_root === scope.project_root && record.continuity_id === scope.continuity_id &&
+      !record.fallback_prior_project_trajectory));
+}
+
 function formatToolTrajectoryLadderSummary(ladder: Record<string, unknown>): string {
   const parts = [
     firstNonEmptyText(ladder.hlt) ? `HLT=${compactText(ladder.hlt, "", 120)}` : "",
@@ -3891,37 +3907,19 @@ pi.registerTool({
     expiresAt: string;
   };
   const localWriterId = `pi-${process.pid}`;
-  const workLoopLeases = new Map<string, WorkLoopWriterLease>();
-
-  function workLoopLeaseKey(): string {
-    const root = resolvePiProjectRoot(getSessionCwd() || process.cwd());
-    const continuity = getContinuityId() || ensureContinuityId(root) || "unbound";
-    return `${root}|${continuity}`;
-  }
-
-  function rememberWorkLoopLease(body: any): WorkLoopWriterLease | null {
-    if (!body?.writer_id && compatibleWorkLoopStatusState(body) === "unsupported") return null;
-    const writerId = String(body?.writer_id || body?.execution_partition?.writer_key || "").trim();
-    const fencingToken = Number(body?.fencing_token ?? body?.execution_partition?.fencing_token);
-    const expiresAt = String(body?.lease_expires_at || body?.execution_partition?.lease_expires_at || "");
-    if (!writerId || !Number.isSafeInteger(fencingToken) || fencingToken <= 0 || !expiresAt) return null;
-    const lease = { writerId, fencingToken, expiresAt };
-    workLoopLeases.set(workLoopLeaseKey(), lease);
-    return lease;
-  }
+  // Writer leases are task- and checkout-specific. A project/continuity cache
+  // cannot establish that the current assignment still owns a fencing token.
 
   async function preferredWriterId(): Promise<string> {
     return localWriterId;
   }
 
   async function currentWorkLoopLease(): Promise<WorkLoopWriterLease | null> {
-    const cached = workLoopLeases.get(workLoopLeaseKey());
-    if (cached && cached.writerId === localWriterId && Date.parse(cached.expiresAt) > Date.now())
-      return cached;
+    const caller = currentAttachmentKey();
+    if (!caller) return null;
     const status = await focusaFetchDetailed("/work-loop/status?summary_only=true");
-    const lease = currentWorkLoopWriterLease(status.body, localWriterId);
-    if (lease) workLoopLeases.set(workLoopLeaseKey(), lease);
-    return lease;
+    if (!status.ok || currentAttachmentKey() !== caller) return null;
+    return currentWorkLoopWriterLease(status.body, localWriterId);
   }
 
   function writerLeaseHeaders(writerId: string, lease: WorkLoopWriterLease | null): Record<string, string> {
@@ -3940,27 +3938,24 @@ pi.registerTool({
     return writerLeaseHeaders(localWriterId, lease);
   }
 
-  function firstBdReadyIdFromText(text: string): string | null {
-    const t = String(text || "");
-    const m = t.match(/\b([a-z0-9]+-[a-z0-9]+(?:\.[0-9]+)?)\b/i);
-    return m ? m[1] : null;
-  }
-
   async function inferRootWorkItemId(explicit?: string): Promise<string | null> {
     const direct = String(explicit || "").trim();
     if (direct) return direct;
-
-    const status = await focusaFetchDetailed("/work-loop/status?summary_only=true");
-    const currentTask = String(status.body?.current_task?.work_item_id || "").trim();
-    if (currentTask) return currentTask;
-
-    try {
-      const { execSync } = require("child_process");
-      const out = String(execSync("bd ready", { stdio: ["ignore", "pipe", "ignore"] }) || "");
-      return firstBdReadyIdFromText(out);
-    } catch {
-      return null;
-    }
+    const caller = currentAttachmentKey();
+    const checkout = verifiedResumeCheckout(getAttachmentRuntime());
+    if (!caller || !checkout || caller.workstream.root_scope.scope_kind !== "project") return null;
+    const root = caller.workstream.root_scope.root_path;
+    const continuity = caller.workstream.continuity_id;
+    const query = new URLSearchParams({ project_root: root, continuity_id: continuity, working_subpath_id: checkout.id });
+    const result = await focusaFetchDetailed(`/workpoint/current?${query}`);
+    const body = result.body;
+    const active = body?.workpoint;
+    if (!result.ok || currentAttachmentKey() !== caller || verifiedResumeCheckout(getAttachmentRuntime())?.id !== checkout.id ||
+        body?.canonical !== true || body.status !== "active" || body.scope?.scope_status !== "verified" ||
+        body.project_root !== root || body.continuity_id !== continuity || !body.workpoint_id ||
+        active?.workpoint_id !== body.workpoint_id || active.canonical !== true || active.status !== "active" ||
+        active.project_root !== root || active.continuity_id !== continuity || active.working_subpath_id !== checkout.id) return null;
+    return typeof active.work_item_id === "string" ? active.work_item_id.trim() || null : null;
   }
 
   pi.registerTool({
@@ -3977,7 +3972,9 @@ pi.registerTool({
         (body.active_writer === null || (typeof body.active_writer === "string" && body.active_writer.trim().length > 0));
       const activeWriter = writerObserved ? String(body.active_writer ?? "none") : "unverified";
       const status = String(body.status || body.current_task?.status || "unknown");
-      const text = `work-loop writer-status → active_writer=${activeWriter} status=${status} observation=read_only`;
+      const text = body.operation_scope === "work_loop_control_only"
+        ? `No matching execution loop (${body.code}). ${body.next_step_hint}`
+        : `work-loop writer-status → active_writer=${activeWriter} status=${status} observation=read_only`;
       return {
         content: [{ type: "text", text }],
         details: {
@@ -4038,7 +4035,9 @@ pi.registerTool({
         content: [
           {
             type: "text",
-            text: `Work-loop summary: ${statusText} (enabled=${enabled ? "yes" : "no"}) active_writer=${activeWriter} budget_remaining=${budget} replay=not_checked_hot_path`,
+            text: loopStatus.operation_scope === "work_loop_control_only"
+              ? `No matching execution loop (${loopStatus.code}). ${loopStatus.next_step_hint}`
+              : `Work-loop summary: ${statusText} (enabled=${enabled ? "yes" : "no"}) active_writer=${activeWriter} budget_remaining=${budget} replay=not_checked_hot_path`,
           },
         ],
         details: {
@@ -4152,6 +4151,9 @@ pi.registerTool({
 
       if (action === "on") {
         const rootWorkItemId = await inferRootWorkItemId(root_work_item_id);
+        if (!rootWorkItemId) return toolResult(false, "scope_mismatch",
+          "Enable not sent: verify the current project's active Workpoint and task or specify its exact root task.",
+          { request_sent: false, operation: "work_loop_enable", next_tools: ["focusa_workpoint_resume"] });
         const payload = {
           preset: preset || getAttachmentRuntime().cfg?.workLoopPreset || "balanced",
           root_work_item_id: rootWorkItemId || undefined,
@@ -4181,7 +4183,6 @@ pi.registerTool({
           headers: { ...writerLeaseHeaders(writerId, null), "x-focusa-approval": "approved" },
           body: JSON.stringify(payload),
         });
-        if (res.ok) rememberWorkLoopLease(res.body);
         return {
           content: [
             {
@@ -4254,10 +4255,6 @@ pi.registerTool({
             : {}),
         }),
       });
-      if (res.ok) {
-        if (action === "stop") workLoopLeases.delete(workLoopLeaseKey());
-        else rememberWorkLoopLease(res.body);
-      }
       return {
         content: [
           {
@@ -4392,7 +4389,7 @@ pi.registerTool({
             status: 422,
             response: {
               error:
-                "parent_work_item_id required when no current_task is active and no bd ready item is available",
+                "parent_work_item_id required when the exact active Workpoint has no verified task",
             },
           },
         };
@@ -6030,33 +6027,19 @@ pi.registerTool({
       if (p.remote_repo_remote) query.set("remote_repo_remote", p.remote_repo_remote);
       if (p.remote_workspace_kind) query.set("remote_workspace_kind", p.remote_workspace_kind);
       if (p.remote_deploy_root) query.set("remote_deploy_root", p.remote_deploy_root);
+      const caller = currentAttachmentKey();
+      const checkout = verifiedResumeCheckout(getAttachmentRuntime());
+      const stillAttached = () => currentAttachmentKey() === caller &&
+        verifiedResumeCheckout(getAttachmentRuntime())?.decision === checkout?.decision;
       const result = await focusaFetchDetailed(`/project/card?${query.toString()}`, { method: "GET" });
       const body = result.body || {};
+      const withheld = () => ({
+        content: [{ type: "text" as const, text: "Project card context withheld: verify the current session, Workstream and checkout before using historical context." }],
+        details: { ok: false, status: "advisory", canonical: false, advisory_only: true,
+          failure_class: "project_card_scope_unverified", next_tools: ["focusa_project_verify", "focusa_workpoint_resume"] },
+      });
+      if (!stillAttached() || (result.ok && !projectCardMatchesCaller(body, caller, checkout))) return withheld() as any;
       const continuityBeforeRecovery = getContinuityId();
-      const priorContinuityCounts = new Map<string, number>();
-      for (const frame of body.prior_session_context?.recent_frames || []) {
-        const candidate = String(frame?.continuity_id || "").trim();
-        if (candidate) priorContinuityCounts.set(candidate, (priorContinuityCounts.get(candidate) || 0) + 1);
-      }
-      const modalPriorContinuity = [...priorContinuityCounts.entries()]
-        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] || "";
-      const authoritativeFallbackContinuity = String(
-        body.trajectory_ladder?.fallback_source_continuity_id ||
-          body.prior_session_context?.trajectory_ladder?.fallback_source_continuity_id ||
-          body.prior_session_context?.fallback_source_continuity_id ||
-          modalPriorContinuity ||
-          ""
-      ).trim();
-      const inferredFallbackContinuity = String(
-        body.inferred_workpoint_candidate?.source_signals?.prior_session_workpath?.find(
-          (entry: any) => entry?.continuity_id
-        )?.continuity_id || ""
-      ).trim();
-      const recoveredContinuity =
-        authoritativeFallbackContinuity ||
-        (!continuityBeforeRecovery || continuityBeforeRecovery === "extension-bootstrap"
-          ? inferredFallbackContinuity
-          : "");
       const recoveredRoot = normalizeProjectRoot(
         body.project_identity?.canonical_parent_root || body.project_identity?.project_root
       );
@@ -6077,6 +6060,7 @@ pi.registerTool({
           failure_class: "temporal_projection_unavailable",
         };
       }
+      if (!stillAttached()) return withheld() as any;
       const bootstrap = body.bootstrap || {};
       const prediction = body.prediction || {};
       const ontology = body.ontology || {};
@@ -6162,12 +6146,12 @@ pi.registerTool({
           efficiency_summary: efficiency,
           crosswire_health: crosswire,
           continuity_recovery: {
-            candidate: recoveredContinuity || null,
+            candidate: null,
             project_root: recoveredRoot || null,
             before: continuityBeforeRecovery || null,
             adopted: continuityRecoveryAdopted,
             advisory_only: true,
-            transition_required: recoveredContinuity !== continuityBeforeRecovery,
+            transition_required: false,
             after: getContinuityId() || null,
           },
           prior_session_context: prior,
@@ -6271,7 +6255,8 @@ pi.registerTool({
         degraded: !result.ok,
         failure_class: body.failure_class || null,
         retry: { safe: result.ok, posture: result.ok ? "safe_retry" : "check_side_effects_first" },
-        side_effects: ["project_card_algorithm_outcome_append", "project_card_weight_update"],
+        side_effects: result.ok && body.status === "recorded"
+          ? ["project_card_algorithm_outcome_append", "project_card_weight_update"] : [],
         evidence_refs: payload.evidence_refs,
         next_tools: body.flywheel?.next_tools || [
           "focusa_project_card",

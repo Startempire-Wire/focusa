@@ -93,9 +93,8 @@ def main() -> int:
                 re.M,
             )
         )
-        constant_route_names = re.findall(
-            r'^\s*\.route\(\s*([A-Z][A-Z0-9_]*)\s*,', body, re.M
-        )
+        # Match inline Router::new().route(CONSTANT, ...) as well as chains.
+        constant_route_names = re.findall(r'\.route\(\s*([A-Z][A-Z0-9_]*)\s*,', body)
         unresolved = sorted(set(constant_route_names) - string_constants.keys())
         if unresolved:
             raise SystemExit(

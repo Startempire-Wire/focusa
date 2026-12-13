@@ -419,6 +419,7 @@ struct TurnAppend {
 async fn turn_complete(
     State(state): State<Arc<AppState>>,
     scope_context: ScopeContext,
+    headers: axum::http::HeaderMap,
     Json(req): Json<TurnComplete>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     tracing::info!(
@@ -451,24 +452,27 @@ async fn turn_complete(
         })));
     }
 
-    // Get harness_name/raw_user_input plus current continuous-work task if available.
-    let (harness_name, raw_user_input, current_task, work_loop_enabled) = {
+    // A reused turn number is not proof of session ownership. Never copy the
+    // daemon-wide active input into a completion from another attachment.
+    let writer = super::work_loop::turn_writer(&state, &turn_scope, &headers).await;
+    let task = if let Some((binding, _)) = &writer {
         let focusa = state.focusa.read().await;
-        let hn = focusa
-            .active_turn
-            .as_ref()
-            .map(|t| t.harness_name.clone())
-            .unwrap_or_default();
-        let rui = focusa
-            .active_turn
-            .as_ref()
-            .and_then(|t| t.raw_user_input.clone());
-        (
-            hn,
-            rui,
-            focusa.work_loop.current_task.clone(),
-            focusa.work_loop.enabled,
-        )
+        let wl = &focusa.work_loop;
+        if binding.matches(&focusa)
+            && wl.enabled
+            && wl.has_bound_transport()
+            && scope_context.session_id.is_some()
+            && wl.transport_session_id == scope_context.session_id
+            && wl.transport_adapter.as_deref() != Some("pi-rpc")
+        {
+            wl.current_task
+                .clone()
+                .map(|task| (task, wl.run.task_run_id))
+        } else {
+            None
+        }
+    } else {
+        None
     };
 
     // Materialize synchronously for idempotency and persistence even when the
@@ -476,8 +480,8 @@ async fn turn_complete(
     // error signals, telemetry, and active_turn clearing.
     let event = FocusaEvent::TurnCompleted {
         turn_id: req.turn_id.clone(),
-        harness_name,
-        raw_user_input: raw_user_input.or(req.raw_user_input),
+        harness_name: String::new(),
+        raw_user_input: req.raw_user_input,
         assistant_output: Some(req.assistant_output.clone()),
         artifacts_used: req.artifacts.clone(),
         errors: req.errors.clone(),
@@ -504,7 +508,9 @@ async fn turn_complete(
         }
     });
 
-    if work_loop_enabled && let Some(task) = current_task {
+    if let (Some((binding, lease)), Some((task, task_run_id))) = (writer, task)
+        && binding.current(&state, &lease).await
+    {
         let assistant_output = req.assistant_output.trim();
         let assistant_excerpt = assistant_output.chars().take(220).collect::<String>();
         let summary = if assistant_output.is_empty() {
@@ -542,7 +548,7 @@ async fn turn_complete(
             .and_then(|receipt| receipt.summary.clone())
             .unwrap_or(summary);
         let observe_action = Action::ObserveContinuousTurnOutcome {
-            task_run_id: None,
+            task_run_id,
             work_item_id: Some(task.work_item_id.clone()),
             summary,
             continue_reason: Some(format!(
@@ -562,6 +568,8 @@ async fn turn_complete(
             Ok(Ok(())) => {
                 let _ = maybe_dispatch_continuous_turn_prompt(
                     &state,
+                    &binding,
+                    &lease,
                     "continuous turn outcome evaluated and ready work remains",
                 )
                 .await;
@@ -680,7 +688,7 @@ pub(crate) mod tests {
             snapshots_by_scope: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
             metacog_by_scope: Arc::new(std::sync::Mutex::new(HashMap::new())),
             started_at: Instant::now(),
-            pi_rpc_session: Arc::new(Mutex::new(None)),
+            pi_rpc_sessions: Default::default(),
             supervisor_perf: Arc::new(crate::server::SupervisorPerfCounters::default()),
             external_mutation_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             daemon_runtime_identity: Arc::new(crate::server::DaemonRuntimeIdentity {

@@ -54,6 +54,7 @@ What is proven here:
 
 import json
 import hashlib
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -300,26 +301,26 @@ def main() -> int:
 
     # ── 4. Action-map parity with the menubar canonical operations ─────────
     menubar_ops = menubar_map["canonical_operations"]
+    # The Svelte settings controls call the daemon directly, not via Tauri actions.
+    desktop_ops = contract["canonical_operations"]
+    expect(set(menubar_ops) - set(desktop_ops) == {"focusa.screenshot.settings.get", "focusa.screenshot.settings.put"},
+           "unexpected menubar-only operations")
+    expect(all(menubar_ops.get(key) == op for key, op in desktop_ops.items()),
+           "desktop and menubar disagree on shared operations")
+    expect({e.get("canonical_operation_id") for e in actions} - {None} == set(desktop_ops),
+           "every desktop operation must have a consumer")
+    inventory = ROOT / "docs/contracts/spec141/generated-capability-v2/route-classification.json"
+    routes = json.loads(inventory.read_text(encoding="utf-8"))["routes"]
+
+    # Parameter names may differ, but each must occupy exactly one path segment.
+    def template(path: str) -> str:
+        return re.sub(r"(?<=/)\{\w+\}(?=/|$)", "{}", path)
+
+    registered = {(method, template(row["path"])) for row in routes for method in row["methods"]}
     for op_id, meta in menubar_ops.items():
-        expect(
-            f'operation_id: Some("{op_id}")' in bridge_source,
-            f"desktop registry missing canonical operation {op_id}",
-        )
-        expect(
-            f'family: Some("{meta["family"]}")' in bridge_source,
-            f"desktop registry missing family {meta['family']} for {op_id}",
-        )
-        route = meta["route"]
-        if " " in route:
-            method, path = route.split(" ", 1)
-            if path != "local_only":
-                expect(f'method: "{method}"' in bridge_source, f"desktop registry missing method {method}")
-                expect(f'path: "{path}"' in bridge_source, f"desktop registry missing route {path}")
-        if meta["mutation_class"] == "mutation":
-            expect(
-                f'operation_id: Some("{op_id}")' in bridge_source,
-                f"mutation operation {op_id} present",
-            )
+        if meta["route"] != "local_only":
+            method, path = meta["route"].split(" ", 1)
+            expect((method, template(path)) in registered, f"{op_id}: unregistered {method} {path}")
     # Paid families are blocked by the bridge projection (Spec 172 §17):
     # the bridge references every paid family and denies each with the
     # canonical CAPABILITY_FAMILY_NOT_INCLUDED when the base gate is usable.
@@ -332,12 +333,26 @@ def main() -> int:
         '"CAPABILITY_FAMILY_NOT_INCLUDED"' in bridge_source,
         "desktop bridge blocks paid families with the canonical stable error",
     )
-    # The contract rows mirror the bridge registry rows (same action ids).
+    # Bind each action to its own row: searching the entire file misses swapped routes.
+    registry = bridge_source.split("pub const DESKTOP_ACTION_REGISTRY:", 1)[1].split("];", 1)[0]
+    rows = re.findall(r"DesktopActionEntry\s*\{(.*?)^\s*\},", registry, re.M | re.S)
+    expect(len(rows) == len(actions), "desktop bridge action count drifted")
     for entry in actions:
-        expect(
-            f'action_id: "{entry["desktop_action_id"]}"' in bridge_source,
-            f"bridge registry missing action {entry['desktop_action_id']} listed in the contract",
-        )
+        action = entry["desktop_action_id"]
+        matches = [row for row in rows if f'action_id: "{action}"' in row]
+        expect(len(matches) == 1, f"{action}: expected exactly one bridge row")
+        op_id = entry.get("canonical_operation_id")
+        meta = desktop_ops[op_id] if op_id else {}
+        route = meta.get("route", "local_only")
+        method, path = route.split(" ", 1) if route != "local_only" else (route, route)
+        for field in (
+            f'operation_id: Some("{op_id}")' if op_id else "operation_id: None",
+            f'family: Some("{meta["family"]}")' if op_id else "family: None",
+            f'class: "{entry["action_class"]}"', f'method: "{method}"', f'path: "{path}"',
+            f'mutation: {str(meta.get("mutation_class") == "mutation").lower()}',
+            f'local_storage: {str(meta.get("mutation_class") == "local_storage").lower()}',
+        ):
+            expect(field in matches[0], f"{action}: expected {field}")
     for family_count, expected in [
         ('family: Some("account_recovery")', 11),
         ('family: Some("base_focusa")', 8),

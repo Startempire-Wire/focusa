@@ -850,6 +850,13 @@ impl SqlitePersistence {
             )?;
         }
 
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('connect_sessions') WHERE name='mac_name')",
+            [], |row| row.get::<_, bool>(0),
+        )? {
+            conn.execute("ALTER TABLE connect_sessions ADD COLUMN mac_name TEXT", [])?;
+        }
+
         conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS semantic_pair_events (
@@ -2013,44 +2020,69 @@ impl SqlitePersistence {
         Ok(())
     }
 
-    /// Read canonical Ladder events and project legacy HLT entries into the same schema.
-    /// Corrupt canonical lines fail closed; compatibility projection never mutates on read.
+    /// Read the single-writer journal in commit order. A daemon restart can reset
+    /// the process counter; the largest historical counter is not the live head.
+    /// Legacy-only entries have no canonical append position and remain a prefix.
+    pub fn read_trajectory_commits(
+        &self,
+        project_root: &str,
+        continuity_id: Option<&str>,
+    ) -> anyhow::Result<Vec<TrajectoryLadderEvent>> {
+        use std::io::{BufRead, BufReader, ErrorKind};
+        let ledger_file = self.trajectory_ledger_path_for_project(project_root);
+        let mut events = Vec::new();
+        let in_scope = |event: &TrajectoryLadderEvent| {
+            event.project_root == project_root
+                && continuity_id
+                    .is_none_or(|expected| event.continuity_id.as_deref() == Some(expected))
+        };
+        let file = match std::fs::File::open(&ledger_file) {
+            Ok(file) => Some(file),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        if let Some(file) = file {
+            for (index, line) in BufReader::new(file).lines().enumerate() {
+                let event: TrajectoryLadderEvent =
+                    serde_json::from_str(&line?).map_err(|error| {
+                        anyhow::anyhow!(
+                            "invalid Trajectory Ladder event at {}:{}: {}",
+                            ledger_file.display(),
+                            index + 1,
+                            error
+                        )
+                    })?;
+                if in_scope(&event) {
+                    events.push(event);
+                }
+            }
+        }
+
+        let existing_ids: std::collections::HashSet<&str> =
+            events.iter().map(|event| event.event_id.as_str()).collect();
+        let mut history = Vec::new();
+        for legacy in self.read_hlt_ledger_entries(project_root, continuity_id, 500)? {
+            let event = TrajectoryLadderEvent::from_hlt_ledger(&legacy);
+            if in_scope(&event) && !existing_ids.contains(event.event_id.as_str()) {
+                history.push(event);
+            }
+        }
+        if history.is_empty() {
+            return Ok(events);
+        }
+        history.append(&mut events);
+        Ok(history)
+    }
+
+    /// History cursors are Lamport-based. Keep their ordering separate from
+    /// projection verification, which must also see complete causal chains.
     pub fn read_trajectory_ladder_events(
         &self,
         project_root: &str,
         continuity_id: Option<&str>,
         limit: usize,
     ) -> anyhow::Result<Vec<TrajectoryLadderEvent>> {
-        let ledger_file = self.trajectory_ledger_path_for_project(project_root);
-        let mut events = Vec::new();
-        if ledger_file.exists() {
-            let content = std::fs::read_to_string(&ledger_file)?;
-            for (index, line) in content.lines().enumerate() {
-                let event: TrajectoryLadderEvent = serde_json::from_str(line).map_err(|error| {
-                    anyhow::anyhow!(
-                        "invalid Trajectory Ladder event at {}:{}: {}",
-                        ledger_file.display(),
-                        index + 1,
-                        error
-                    )
-                })?;
-                events.push(event);
-            }
-        }
-
-        let existing_ids: std::collections::HashSet<String> =
-            events.iter().map(|event| event.event_id.clone()).collect();
-        for legacy in self.read_hlt_ledger_entries(project_root, continuity_id, 500)? {
-            let event = TrajectoryLadderEvent::from_hlt_ledger(&legacy);
-            if !existing_ids.contains(&event.event_id) {
-                events.push(event);
-            }
-        }
-        events.retain(|event| {
-            event.project_root == project_root
-                && continuity_id
-                    .is_none_or(|expected| event.continuity_id.as_deref() == Some(expected))
-        });
+        let mut events = self.read_trajectory_commits(project_root, continuity_id)?;
         events.sort_by(|left, right| {
             left.lamport_ts
                 .cmp(&right.lamport_ts)
@@ -2469,7 +2501,7 @@ impl SqlitePersistence {
         let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let now = chrono::Utc::now().to_rfc3339();
         let mut stmt = conn.prepare(
-            "SELECT connect_id, server_url, expires_at, status FROM connect_sessions WHERE expires_at > ?1 AND status != 'completed' ORDER BY created_at ASC",
+            "SELECT connect_id, server_url, expires_at, status FROM connect_sessions WHERE expires_at > ?1 AND status NOT IN ('completed','consumed') ORDER BY created_at ASC",
         )?;
         let rows = stmt.query_map(params![now], |row| {
             Ok((
@@ -2497,23 +2529,125 @@ impl SqlitePersistence {
         Ok(deleted)
     }
 
-    /// V2: Mark a connect_session as completed in the SQLite ledger. Used by
-    /// /v1/connect/room/approve after the token is minted, so the durable
-    /// record reflects the transition (and so the room is no longer
-    /// rehydrated as in-flight on the next daemon restart).
-    pub fn complete_connect_session(&self, connect_id: &str) -> anyhow::Result<()> {
+    /// Bind the phone-approved offer before publishing it in the room cache.
+    pub fn bind_connect_offer(
+        &self,
+        id: &str,
+        device: &str,
+        name: &str,
+        nonce: &str,
+        pubkey: Option<&str>,
+        callback: Option<&str>,
+    ) -> anyhow::Result<()> {
         let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
-        let now = chrono::Utc::now().to_rfc3339();
-        conn.execute(
-            "UPDATE connect_sessions SET status = 'completed' WHERE connect_id = ?1",
-            params![connect_id],
-        )?;
-        // best-effort token-delivery timestamp
-        let _ = conn.execute(
-            "UPDATE connect_sessions SET expires_at = ?1 WHERE connect_id = ?2 AND expires_at > ?1",
-            params![now, connect_id],
+        anyhow::ensure!(
+            !nonce.trim().is_empty() && !name.trim().is_empty(),
+            "missing offer"
+        );
+        let changed = conn.execute(
+            "UPDATE connect_sessions SET mac_name=?3, mac_nonce=?4, mac_pubkey=?5, mac_callback=?6, status='mac_seen'
+             WHERE connect_id=?1 AND device_id=?2 AND status IN ('waiting_for_mac','mac_seen')
+               AND julianday(expires_at)>julianday('now') AND (coalesce(mac_nonce,'')='' OR mac_nonce=?4)
+               AND (status!='mac_seen' OR (mac_callback IS ?6 AND mac_pubkey IS ?5 AND mac_name=?3))",
+            params![id, device, name, nonce, pubkey, callback])?;
+        anyhow::ensure!(changed == 1, "room not available for this offer");
+        Ok(())
+    }
+
+    /// The issuance timestamp identifies the exact minted credential, not the latest device token.
+    pub fn complete_connect_session(
+        &self,
+        id: &str,
+        device: &str,
+        nonce: &str,
+        issued: DateTime<Utc>,
+    ) -> anyhow::Result<()> {
+        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let changed = conn.execute(
+            "UPDATE connect_sessions SET status='completed', completed_at=?4
+             WHERE connect_id=?1 AND device_id=?2 AND mac_nonce=?3 AND mac_nonce!=''
+               AND status IN ('waiting_for_mac','mac_seen') AND julianday(expires_at)>julianday('now')
+               AND (SELECT count(*) FROM device_tokens WHERE device_id=?2 AND issued_at=?4)=1",
+            params![id, device, nonce, issued.to_rfc3339()])?;
+        anyhow::ensure!(changed == 1, "room completion not committed");
+        Ok(())
+    }
+
+    /// Limit two distinguishes an exact match from an ambiguous offer before pagination.
+    pub fn connect_rooms_for_offer(
+        &self,
+        nonce: &str,
+    ) -> anyhow::Result<Vec<(String, String, String)>> {
+        if nonce.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = conn.prepare(
+            "SELECT connect_id,device_id,status FROM connect_sessions WHERE mac_nonce=?1
+             AND status IN ('mac_seen','completed','consumed') AND julianday(expires_at)>julianday('now') LIMIT 2")?;
+        Ok(stmt
+            .query_map([nonce], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Only a failed connection establishment (no HTTP request sent) may release a callback claim.
+    pub fn release_unsent_callback(
+        &self,
+        id: &str,
+        nonce: &str,
+        issued: DateTime<Utc>,
+    ) -> anyhow::Result<()> {
+        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        anyhow::ensure!(
+            conn.execute(
+                "UPDATE connect_sessions SET status='completed' WHERE connect_id=?1
+            AND mac_nonce=?2 AND completed_at=?3 AND status='consumed'",
+                params![id, nonce, issued.to_rfc3339()]
+            )? == 1,
+            "callback claim not released"
         );
         Ok(())
+    }
+
+    /// Both status URLs and the callback compete for this single durable receipt.
+    pub fn take_connect_delivery(
+        &self,
+        id: &str,
+        nonce: &str,
+    ) -> anyhow::Result<Option<crate::types::DeviceToken>> {
+        if nonce.trim().is_empty() {
+            return Ok(None);
+        }
+        let mut conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut stmt = tx.prepare(
+            "SELECT d.token,d.scopes_json,d.issued_at,d.expires_at,d.issued_to,d.device_id
+             FROM connect_sessions c JOIN device_tokens d ON d.device_id=c.device_id AND d.issued_at=c.completed_at
+             WHERE c.connect_id=?1 AND c.mac_nonce=?2 AND c.status='completed'
+             AND julianday(c.expires_at)>julianday('now') AND julianday(d.expires_at)>julianday('now')
+             AND julianday(c.completed_at)<=julianday('now','+0.001 seconds')
+             AND julianday(c.completed_at)>julianday('now','-60 seconds') LIMIT 2")?;
+        let mut rows = stmt.query(params![id, nonce])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let device_id: String = row.get(5)?;
+        let stored = PersistedDeviceToken::decode(row, device_id.clone())?;
+        let token = crate::types::DeviceToken {
+            device_id,
+            token: row.get(0)?,
+            scopes: stored.scopes,
+            issued_at: stored.issued_at,
+            expires_at: stored.expires_at,
+            last_used_at: None,
+            issued_to: stored.issued_to,
+        };
+        anyhow::ensure!(rows.next()?.is_none(), "ambiguous room credential");
+        drop(rows);
+        drop(stmt);
+        anyhow::ensure!(tx.execute("UPDATE connect_sessions SET status='consumed' WHERE connect_id=?1 AND status='completed'", [id])? == 1, "delivery not recorded");
+        tx.commit()?;
+        Ok(Some(token))
     }
 
     /// V2 (privacy): Delete connect_session rows where the room expired
@@ -2782,8 +2916,8 @@ impl SqlitePersistence {
         let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let mut stmt = conn.prepare(
             "SELECT device_id, mac_nonce, mac_pubkey, mac_callback, server_url,
-                    scopes_json, status, created_at, expires_at, room_claim_secret
-             FROM connect_sessions WHERE connect_id = ?1 AND expires_at > ?2",
+                    scopes_json, status, created_at, expires_at, room_claim_secret, mac_name
+             FROM connect_sessions WHERE connect_id = ?1 AND julianday(expires_at) > julianday(?2)",
         )?;
         let now = chrono::Utc::now().to_rfc3339();
         let mut rows = stmt.query(params![connect_id, now])?;
@@ -2797,22 +2931,14 @@ impl SqlitePersistence {
             let status: String = row.get(6)?;
             let created_at: String = row.get(7)?;
             let expires_at: String = row.get(8)?;
-            let room_claim_secret: Option<String> = row.get(9).ok();
-            let _ = (); // no-op marker
-            let scopes: Vec<String> = scopes_json
-                .as_deref()
-                .and_then(|j| serde_json::from_str(j).ok())
-                .unwrap_or_else(|| vec!["read".to_string(), "write".to_string()]);
-            let created_at_dt = chrono::DateTime::parse_from_rfc3339(&created_at)
-                .map(|t| t.with_timezone(&chrono::Utc))
-                .unwrap_or_else(|_| chrono::Utc::now());
-            let expires_at_dt = chrono::DateTime::parse_from_rfc3339(&expires_at)
-                .map(|t| t.with_timezone(&chrono::Utc))
-                .unwrap_or_else(|_| chrono::Utc::now() + chrono::Duration::seconds(300));
+            let room_claim_secret: Option<String> = row.get(9)?;
+            let scopes: Vec<String> = serde_json::from_str(scopes_json.as_deref().unwrap_or(""))?;
+            let created_at_dt = DateTime::parse_from_rfc3339(&created_at)?.with_timezone(&Utc);
+            let expires_at_dt = DateTime::parse_from_rfc3339(&expires_at)?.with_timezone(&Utc);
             Ok(Some(PersistedConnectSessionFull {
                 connect_id: connect_id.to_string(),
                 device_id: device_id.unwrap_or_default(),
-                mac_name: String::new(),
+                mac_name: row.get::<_, Option<String>>(10)?.unwrap_or_default(),
                 mac_nonce: mac_nonce.unwrap_or_default(),
                 mac_pubkey,
                 mac_callback,
@@ -4580,6 +4706,102 @@ mod trajectory_ladder_ledger_tests {
                 .read_trajectory_ladder_events(project_root, Some("continuity:b"), 50)
                 .expect("other continuity")
                 .is_empty()
+        );
+        drop(persistence);
+        std::fs::remove_dir_all(root).expect("clean test data");
+    }
+
+    #[test]
+    fn connect_delivery_is_offer_bound_and_survives_reopen() {
+        let (db, root) = test_persistence();
+        let now = Utc::now();
+        let expiry = (now + chrono::Duration::minutes(5)).to_rfc3339();
+        for (room, device, nonce) in [("a", "one", "first"), ("b", "two", "second")] {
+            db.put_connect_session(
+                room,
+                Some(device),
+                None,
+                None,
+                None,
+                "https://example.test",
+                Some("[]"),
+                &now.to_rfc3339(),
+                &expiry,
+                Some("fixture"),
+            )
+            .unwrap();
+            db.bind_connect_offer(room, device, "Same Mac", nonce, None, None)
+                .unwrap();
+            assert!(
+                db.bind_connect_offer(room, device, "Same Mac", "foreign", None, None)
+                    .is_err()
+            );
+            db.put_device_token(device, device, Some("[]"), &now.to_rfc3339(), &expiry, None)
+                .unwrap();
+            db.complete_connect_session(room, device, nonce, now)
+                .unwrap();
+        }
+        drop(db);
+        let config = FocusaConfig {
+            data_dir: root.display().to_string(),
+            ..FocusaConfig::default()
+        };
+        let db = SqlitePersistence::new(&config).unwrap();
+        assert_eq!(db.connect_rooms_for_offer("first").unwrap().len(), 1);
+        assert!(db.take_connect_delivery("a", "second").unwrap().is_none());
+        assert!(db.take_connect_delivery("a", "first").unwrap().is_some());
+        drop(db);
+        let db = SqlitePersistence::new(&config).unwrap();
+        assert!(db.take_connect_delivery("a", "first").unwrap().is_none());
+        db.revoke_device_tokens_by_device("two").unwrap();
+        assert!(db.take_connect_delivery("b", "second").unwrap().is_none());
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ladder_commit_head_survives_daemon_counter_reset_without_changing_cursors() {
+        let (persistence, root) = test_persistence();
+        let project = "/projects/focusa";
+        let hlt = |scope, id, clock| event(project, scope, id, TrajectoryLadderLevel::Hlt, clock);
+        let before = hlt("a", "before", 37268);
+        let after = hlt("a", "after", 5726);
+        let other = hlt("b", "foreign", 40000);
+        persistence
+            .append_trajectory_ladder_events(&[before])
+            .unwrap();
+        persistence
+            .append_trajectory_ladder_events(&[after])
+            .unwrap();
+        persistence
+            .append_trajectory_ladder_events(&[other])
+            .unwrap();
+        let commits = persistence
+            .read_trajectory_commits(project, Some("a"))
+            .unwrap();
+        assert_eq!(commits.len(), 2);
+        assert_eq!(commits.last().unwrap().event_id, "after");
+        let page = persistence
+            .read_trajectory_ladder_events(project, Some("a"), 1)
+            .unwrap();
+        assert_eq!(page[0].event_id, "before");
+        // A partial trailing write must not silently resurrect an older goal.
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(persistence.trajectory_ledger_path_for_project(project))
+            .unwrap()
+            .write_all(b"{\"event_id\":")
+            .unwrap();
+        assert!(
+            persistence
+                .read_trajectory_commits(project, Some("a"))
+                .is_err()
+        );
+        assert!(
+            persistence
+                .read_trajectory_ladder_events(project, Some("a"), 1)
+                .is_err()
         );
         drop(persistence);
         std::fs::remove_dir_all(root).expect("clean test data");

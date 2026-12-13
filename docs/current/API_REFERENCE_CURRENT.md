@@ -2,9 +2,9 @@
 
 Generated from current Axum route declarations plus the Spec135/Spec141 operation registry. Explicit inline cfg(test) modules are excluded. This source inventory does not prove HTTP mounting, permissions, or installed availability. It is release-gated; do not edit route rows manually.
 
-- Classified paths: `681`
+- Classified paths: `682`
 - Agent eligible: `168`
-- Operator only: `501`
+- Operator only: `502`
 - Public health/pairing: `6`
 - Internal: `6`
 
@@ -15,6 +15,14 @@ Resolve exact Scope/Project, Workstream, continuity and applicable attachment th
 Machine authority: [`route-classification.json`](../contracts/spec141/generated-capability-v2/route-classification.json), [`rest-agent-operations.json`](../contracts/spec141/generated-capability-v2/rest-agent-operations.json), and [`pi-tools.json`](../contracts/spec141/generated-capability-v2/pi-tools.json). Human per-tool references: [`docs/focusa-tools/tools/`](../focusa-tools/tools/).
 
 ## Registered routes
+
+### `/api/screenshot/settings`
+
+- Methods: `GET /api/screenshot/settings`, `PUT /api/screenshot/settings`
+- Classification: `operator_only`
+- Rationale: Not in the curated agent operation registry; requires explicit operator/application workflow authority.
+- Sources: `crates/focusa-api/src/routes/screenshot_settings.rs`
+- Agent operations: none
 
 ### `/connect`
 

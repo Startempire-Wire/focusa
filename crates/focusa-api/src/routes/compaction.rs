@@ -137,9 +137,31 @@ fn exact_scope_match(
     matches!(
         (record_project_root, record_continuity_id, project_root, continuity_id),
         (Some(record_root), Some(record_continuity), Some(requested_root), Some(requested_continuity))
-            if normalized_scope_root(record_root) == normalized_scope_root(requested_root)
+            if !normalized_scope_root(requested_root).is_empty()
+                && !requested_continuity.trim().is_empty()
+                && normalized_scope_root(record_root) == normalized_scope_root(requested_root)
                 && record_continuity.trim() == requested_continuity.trim()
     )
+}
+
+// The daemon-wide active frame is a presentation cursor, not a selector.
+// Use the same exact frame for the summary and for delta reconciliation.
+pub(super) fn scoped_compaction_frame<'a>(
+    state: &'a FocusaState,
+    root: Option<&str>,
+    continuity: Option<&str>,
+    frame_id: Option<Uuid>,
+) -> Option<&'a focusa_core::types::FrameRecord> {
+    state.focus_stack.frames.iter().rev().find(|frame| {
+        frame.status == focusa_core::types::FrameStatus::Active
+            && frame_id.is_none_or(|id| id == frame.id)
+            && exact_scope_match(
+                frame.project_root.as_deref(),
+                frame.continuity_id.as_deref(),
+                root,
+                continuity,
+            )
+    })
 }
 
 pub(crate) fn build_packet(state: &FocusaState, req: &BuildCompactionPacketRequest) -> Value {
@@ -152,97 +174,67 @@ pub(crate) fn build_packet(state: &FocusaState, req: &BuildCompactionPacketReque
         .map(|root| classify_project_root(root).is_safe())
         .unwrap_or(false);
 
-    let trajectory = state
-        .trajectory
-        .active_trajectory_id
-        .as_ref()
-        .and_then(|id| {
-            state
-                .trajectory
-                .records
-                .iter()
-                .find(|record| &record.trajectory_id == id)
-        })
-        .filter(|record| {
-            exact_scope_match(
+    let root = project_root.as_deref();
+    let continuity = continuity_id.as_deref();
+    // Never pass a missing continuity as a wildcard to the project dashboard.
+    let linkage = match (root, continuity) {
+        (Some(root), Some(id)) if scope_safe => {
+            crate::routes::project::north_star_workpoint_linkage(state, root, Some(id))
+        }
+        _ => json!({ "status": "missing", "reason": "exact_scope_required" }),
+    };
+    let trajectory = state.trajectory.records.iter().rev().find(|record| {
+        scope_safe
+            && exact_scope_match(
                 record.project_root.as_deref(),
                 record.continuity_id.as_deref(),
-                project_root.as_deref(),
-                continuity_id.as_deref(),
+                root,
+                continuity,
             )
-        })
-        .or_else(|| {
-            state.trajectory.records.iter().rev().find(|record| {
-                exact_scope_match(
-                    record.project_root.as_deref(),
-                    record.continuity_id.as_deref(),
-                    project_root.as_deref(),
-                    continuity_id.as_deref(),
-                )
-            })
-        });
-    let workpoint = state
-        .workpoint
-        .active_workpoint_id
-        .as_ref()
+            && linkage["trajectory_id"]
+                .as_str()
+                .map_or(!record.canonical, |id| {
+                    record.canonical && record.trajectory_id == id
+                })
+    });
+    let trajectory =
+        trajectory.filter(|record| record.hlt_status != HltStatus::PreviousValidFallback);
+    let linkage = if trajectory.is_some() {
+        linkage
+    } else {
+        json!({"status":"missing", "reason":"exact_trajectory_required"})
+    };
+    let workpoint = trajectory
+        .filter(|goal| goal.canonical)
+        .and_then(|goal| goal.active_workpoint_id)
         .and_then(|id| {
-            state
-                .workpoint
-                .records
-                .iter()
-                .find(|record| &record.workpoint_id == id)
-        })
-        .filter(|record| {
-            exact_scope_match(
-                record.project_root.as_deref(),
-                record.continuity_id.as_deref(),
-                project_root.as_deref(),
-                continuity_id.as_deref(),
-            )
-        })
-        .or_else(|| {
             state.workpoint.records.iter().rev().find(|record| {
-                exact_scope_match(
-                    record.project_root.as_deref(),
-                    record.continuity_id.as_deref(),
-                    project_root.as_deref(),
-                    continuity_id.as_deref(),
-                )
+                record.workpoint_id == id
+                    && record.canonical
+                    && record.status == WorkpointStatus::Active
+                    && exact_scope_match(
+                        record.project_root.as_deref(),
+                        record.continuity_id.as_deref(),
+                        root,
+                        continuity,
+                    )
             })
         });
-    let frame = state
-        .focus_stack
-        .active_id
-        .as_ref()
-        .and_then(|id| {
-            state
-                .focus_stack
-                .frames
-                .iter()
-                .find(|frame| &frame.id == id)
-        })
-        .filter(|frame| {
-            exact_scope_match(
-                frame.project_root.as_deref(),
-                frame.continuity_id.as_deref(),
-                project_root.as_deref(),
-                continuity_id.as_deref(),
+    let frame = scope_safe
+        .then(|| {
+            scoped_compaction_frame(
+                state,
+                root,
+                continuity,
+                workpoint.and_then(|record| record.frame_id),
             )
-        });
-
+        })
+        .flatten();
     let hlt_status = trajectory
         .map(|record| record.hlt_status)
         .unwrap_or_default();
-    let linkage = crate::routes::project::north_star_workpoint_linkage(
-        state,
-        project_root.as_deref().unwrap_or_default(),
-        continuity_id.as_deref(),
-    );
     let hlt_ready = trajectory.is_some_and(|record| record.canonical)
-        && matches!(
-            hlt_status,
-            HltStatus::CanonicalExplicit | HltStatus::PreviousValidFallback
-        );
+        && matches!(hlt_status, HltStatus::CanonicalExplicit);
     let workpoint_ready = workpoint
         .map(|record| {
             record.canonical
@@ -377,8 +369,8 @@ pub(crate) fn build_packet(state: &FocusaState, req: &BuildCompactionPacketReque
             "hlt_required": true,
             "hlt_source": trajectory.and_then(|record| record.goal_provenance.iter().find(|item| item.field == "long_term_goal").map(|item| item.source.clone())).unwrap_or_else(|| "none".into()),
             "generic_bootstrap": matches!(hlt_status, HltStatus::GenericDegraded),
-            "fallback": if matches!(hlt_status, HltStatus::PreviousValidFallback) { "previous_valid_trajectory" } else { "none" },
-            "fallback_level": if matches!(hlt_status, HltStatus::PreviousValidFallback) { "same_project_any_continuity" } else { "none" },
+            "fallback": "none",
+            "fallback_level": "none",
             "action_authority_from_trajectory": hlt_ready,
             "desired_end_state": trajectory.map(|record| record.desired_end_state.clone()),
             "current_verified_state": trajectory.and_then(|record| record.current_state.clone()),
@@ -390,6 +382,7 @@ pub(crate) fn build_packet(state: &FocusaState, req: &BuildCompactionPacketReque
             "linkage": linkage,
             "packet_ref": workpoint.map(|record| format!("workpoint_resume_packet_v2:{}", record.workpoint_id)),
             "workpoint_id": workpoint.map(|record| record.workpoint_id.to_string()),
+            "working_subpath_id": workpoint.map(super::workpoint::record_working_subpath_id),
             "project_root": workpoint.and_then(|record| record.project_root.clone()),
             "continuity_id": workpoint.and_then(|record| record.continuity_id.clone()),
             "mission": workpoint.and_then(|record| record.mission.clone()),
@@ -398,6 +391,7 @@ pub(crate) fn build_packet(state: &FocusaState, req: &BuildCompactionPacketReque
             "status": if workpoint_ready { "ready" } else if workpoint.is_some() { "stale" } else { "missing" }
         },
         "focus_state": {
+            "frame_id": frame.map(|frame| frame.id),
             "project_root": frame.and_then(|frame| frame.project_root.clone()),
             "continuity_id": frame.and_then(|frame| frame.continuity_id.clone()),
             "intent": frame.map(|frame| frame.focus_state.intent.clone()),
@@ -555,21 +549,20 @@ fn cognition_digest(packet: &Value) -> String {
 // Reconcile against the exact scoped snapshot; compaction never re-applies a
 // previously committed reducer delta or promotes an uncommitted local note.
 fn reconcile_local_deltas(state: &FocusaState, packet: &Value, deltas: &Value) -> Value {
-    let frame = state
-        .focus_stack
-        .frames
-        .iter()
-        .find(|frame| Some(frame.id) == state.focus_stack.active_id)
-        .filter(|frame| {
-            exact_scope_match(
-                frame.project_root.as_deref(),
-                frame.continuity_id.as_deref(),
+    let frame = packet
+        .pointer("/focus_state/frame_id")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .and_then(|id| {
+            scoped_compaction_frame(
+                state,
                 packet
                     .pointer("/scope/project_root")
                     .and_then(Value::as_str),
                 packet
                     .pointer("/scope/continuity_id")
                     .and_then(Value::as_str),
+                Some(id),
             )
         });
     let mut committed = serde_json::Map::new();
@@ -1395,6 +1388,72 @@ mod tests {
         assert!(packet["workpoint"]["next_slice"].is_null());
         assert_eq!(packet["workpoint"]["status"], "missing");
         assert!(!packet.to_string().contains("FOREIGN"));
+    }
+
+    #[test]
+    fn compaction_ignores_global_cursors_and_never_wildcards_an_unbound_request() {
+        let mut state = FocusaState::new();
+        let req = BuildCompactionPacketRequest {
+            project_root: Some("/tmp/safe-project".into()),
+            continuity_id: Some("stream-a".into()),
+            current_ask: Some("Continue A".into()),
+            ..Default::default()
+        };
+        for (id, stream) in [
+            ("old", "stream-a"),
+            ("current", "stream-a"),
+            ("foreign", "stream-b"),
+        ] {
+            let wp = focusa_core::types::WorkpointRecord {
+                workpoint_id: Uuid::now_v7(),
+                project_root: req.project_root.clone(),
+                continuity_id: Some(stream.into()),
+                canonical: true,
+                status: WorkpointStatus::Active,
+                mission: Some(format!("mission:{id}")),
+                next_slice: Some(format!("next:{id}")),
+                ..Default::default()
+            };
+            state.trajectory.records.push(TrajectoryProjectionRecord {
+                trajectory_id: id.into(),
+                project_root: req.project_root.clone(),
+                continuity_id: Some(stream.into()),
+                active_workpoint_id: Some(wp.workpoint_id),
+                canonical: true,
+                hlt_status: HltStatus::CanonicalExplicit,
+                long_term_goal: format!("goal:{id}"),
+                ..Default::default()
+            });
+            state.workpoint.records.push(wp);
+        }
+        state.trajectory.active_trajectory_id = Some("old".into());
+        state.workpoint.active_workpoint_id = Some(state.workpoint.records[0].workpoint_id);
+        let packet = build_packet(&state, &req);
+        assert_eq!(packet["trajectory"]["hlt"], "goal:current");
+        assert_eq!(packet["workpoint"]["mission"], "mission:current");
+        state.trajectory.active_trajectory_id = Some("foreign".into());
+        state.workpoint.active_workpoint_id = Some(state.workpoint.records[2].workpoint_id);
+        assert_eq!(
+            cognition_digest(&packet),
+            cognition_digest(&build_packet(&state, &req))
+        );
+        state.trajectory.records[1].hlt_status = HltStatus::PreviousValidFallback;
+        let prior = build_packet(&state, &req);
+        assert_eq!(
+            prior["trajectory"]["action_authority_from_trajectory"],
+            false
+        );
+        assert!(!prior.to_string().contains("goal:current"));
+        let missing = build_packet(
+            &state,
+            &BuildCompactionPacketRequest {
+                continuity_id: None,
+                ..req
+            },
+        );
+        assert_eq!(missing["status"], "blocked");
+        assert!(!missing.to_string().contains("next:"));
+        assert!(!missing.to_string().contains("goal:"));
     }
 
     #[test]

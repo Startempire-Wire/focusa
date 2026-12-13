@@ -20,6 +20,7 @@ import {
   type CompactionPolicySelection,
 } from "./compaction-policy-selector.js";
 import {
+  compactionRuntimeKey,
   observeFrozenCompactionOutcome,
   prewarmCompactionPolicy,
   selectFrozenCompactionPolicy,
@@ -40,7 +41,12 @@ declare module "@earendil-works/pi-coding-agent" {
   interface ExtensionAPI {
     on(
       event: "agent_settled",
-      handler: (event: { type: "agent_settled" }, ctx: ExtensionContext) => Promise<void> | void
+      handler: (event: { type: "agent_settled"; aborted?: boolean }, ctx: ExtensionContext) => Promise<void> | void
+    ): void;
+    // Older Pi versions do not emit this event; settlement remains the fallback.
+    on(
+      event: "session_compact_failed",
+      handler: (event: { reason?: string; aborted?: boolean }, ctx: ExtensionContext) => void
     ): void;
   }
 }
@@ -195,7 +201,10 @@ const MODULE_IDENTITY_SYMBOL = Symbol.for("focusa.compaction.module-identity");
 const EXTENSION_BUILD = "focusa-pi-bridge@0.9.218-dev";
 const REGISTRATION_SOURCE = import.meta.url;
 const REGISTERED_HANDLERS = [
+  "before_agent_start",
+  "model_select",
   "session_before_compact",
+  "session_compact_failed",
   "agent_end",
   "agent_settled",
   "session_compact",
@@ -292,10 +301,17 @@ export function proactiveCompactionPolicy(
 
 export function proactiveCompactionDecision(
   usage: ContextUsage | undefined,
-  policy: ProactiveCompactionPolicy = DEFAULT_PROACTIVE_COMPACTION_POLICY
+  policy: ProactiveCompactionPolicy = DEFAULT_PROACTIVE_COMPACTION_POLICY,
+  model?: { provider?: string; contextWindow?: number }
 ): ProactiveCompactionDecision {
-  const tokens = usage?.tokens ?? null;
-  const contextWindow = Math.max(0, usage?.contextWindow ?? 0);
+  const tokens = typeof usage?.tokens === "number" && Number.isFinite(usage.tokens) && usage.tokens >= 0
+    ? usage.tokens : null;
+  const reported = usage?.contextWindow ?? 0;
+  const effective = Math.min(reported, model?.contextWindow ?? reported);
+  const contextWindow = Number.isFinite(effective) && effective > 0 ? effective : 0;
+  // Use the effective window, never a model name, account, or advertised maximum alone.
+  const largeCodex = contextWindow >= 1_000_000 &&
+    /^openai-codex(?:-account-\d+)?$/.test(model?.provider ?? "");
   const reserveTokens =
     contextWindow > 0
       ? Math.min(
@@ -303,7 +319,10 @@ export function proactiveCompactionDecision(
           Math.max(policy.reserveTokens, Math.ceil(contextWindow * (policy.reservePercent / 100)))
         )
       : 0;
-  const absoluteCap = policy.tokenCap > 0 ? policy.tokenCap : Number.MAX_SAFE_INTEGER;
+  const configuredCap = policy.tokenCap > 0 ? policy.tokenCap : Number.MAX_SAFE_INTEGER;
+  const absoluteCap = largeCodex
+    ? Math.min(500_000, configuredCap === PROACTIVE_COMPACTION_ABSOLUTE_TOKEN_CAP ? 500_000 : configuredCap)
+    : configuredCap;
   const triggerAtTokens =
     contextWindow > 0
       ? Math.max(
@@ -394,31 +413,28 @@ export function evaluateProactiveCompactionEligibility(
   if (cutPoint.isSplitTurn) {
     compactableTokens += estimateEntryRange(entries, cutPoint.turnStartIndex, cutPoint.firstKeptEntryIndex);
   }
-  const maxSummaryTokens = Math.ceil(
-    DEFAULT_COMPACTION_SETTINGS.reserveTokens * (cutPoint.isSplitTurn ? 1.3 : 0.8)
-  );
-  return evaluateEstimatedRoi(compactableTokens, contextWindow, maxSummaryTokens);
+  return evaluateEstimatedRoi(compactableTokens, contextWindow, cutPoint.isSplitTurn);
 }
 
 function evaluateExactPreparation(
   messagesToSummarize: readonly unknown[],
   turnPrefixMessages: readonly unknown[],
-  contextWindow: number,
-  reserveTokens: number
+  contextWindow: number
 ): ProactiveCompactionEligibility {
   const compactableTokens = [...messagesToSummarize, ...turnPrefixMessages].reduce<number>(
     (total, message) => total + estimateTokens(message as Parameters<typeof estimateTokens>[0]),
     0
   );
-  const maxSummaryTokens = Math.ceil(reserveTokens * (turnPrefixMessages.length > 0 ? 1.3 : 0.8));
-  return evaluateEstimatedRoi(compactableTokens, contextWindow, maxSummaryTokens);
+  return evaluateEstimatedRoi(compactableTokens, contextWindow, turnPrefixMessages.length > 0);
 }
 
 function evaluateEstimatedRoi(
   compactableTokens: number,
   contextWindow: number,
-  maxSummaryTokens: number
+  splitTurn: boolean
 ): ProactiveCompactionEligibility {
+  // Context headroom is not summary output. Use one bounded estimate at both stages.
+  const maxSummaryTokens = Math.ceil(PROACTIVE_COMPACTION_MIN_RESERVE_TOKENS * (splitTurn ? 1.3 : 0.8));
   const minimumReclaimTokens = Math.max(4_096, Math.ceil(contextWindow * 0.02));
   const estimatedOverheadTokens = Math.max(2_048, maxSummaryTokens + 1_024);
   const estimatedNetSavingsTokens = compactableTokens - estimatedOverheadTokens;
@@ -579,6 +595,9 @@ export function registerAutoCompaction(
   let heartbeatTimer: NodeJS.Timeout | undefined;
   let activeEpoch: ActiveEpoch | undefined;
   let activeRequest: CoordinatedCompactionRequest | undefined;
+  let nativeOwnsBoundary = false;
+  let policyKey: string | undefined;
+  let policyGeneration = 0;
   let terminalNoopContextKey: string | undefined;
   let lastNoticeKey: string | undefined;
 
@@ -687,6 +706,11 @@ export function registerAutoCompaction(
     pi.registerCommand("focusa-compaction-policy", {
       description: "Show or override the scoped adaptive compaction policy",
       handler: async (args, ctx) => {
+        const commandKey = compactionRuntimeKey(ctx);
+        if (!commandKey) {
+          if (ctx.hasUI) ctx.ui.notify("Compaction policy requires a verified project session.", "warning");
+          return;
+        }
         const [action = "status", route, ...reasonParts] = String(args || "")
           .trim()
           .split(/\s+/)
@@ -714,7 +738,12 @@ export function registerAutoCompaction(
         } else {
           response = await focusaFetch("/compaction/policy");
         }
-        processLease.operatorOverride = policyOverride(response);
+        if (!ownsRegistrationLease() || commandKey !== compactionRuntimeKey(ctx)) return;
+        if (response && response.ok !== false) {
+          policyGeneration++;
+          processLease.operatorOverride = policyOverride(response);
+          policyKey = commandKey;
+        }
         const policy = response?.policy ?? response;
         const text = response
           ? `Compaction policy: ${policy?.pressure_percent ?? "?"}% · route=${policy?.selected_route ?? "none"} · reason=${policy?.reason ?? "none"} · rollback=${policy?.rollback_route ?? "none"} · override=${policy?.operator_override?.route ?? "none"}${response?.receipt?.receipt_id ? ` · receipt=${response.receipt.receipt_id}` : ""}`
@@ -906,7 +935,7 @@ export function registerAutoCompaction(
               first_settlement: invokedEpoch.settlement,
               duplicate_settlement: "failed",
               secondary_error: message,
-              failure_class: compactionFailureClass(message, undefined),
+              failure_class: compactionFailureClass(message),
             },
             invokedEpoch
           );
@@ -916,9 +945,7 @@ export function registerAutoCompaction(
         invokedEpoch.state = "native_compaction_failed";
         invokedEpoch.primaryError = message;
         const failedEpoch = invokedEpoch;
-        const exactRejection =
-          failedEpoch.exactEligibility?.eligible === false ? failedEpoch.exactEligibility : undefined;
-        const failureClass = compactionFailureClass(message, exactRejection);
+        const failureClass = compactionFailureClass(message);
         const retryableFailure = isRetryableCompactionError(message);
         if (failedEpoch.outcomeBaseline) {
           recordOutcome(ctx, failedEpoch, {
@@ -930,12 +957,12 @@ export function registerAutoCompaction(
         }
         stopCompactionHeartbeat(ctx);
         persist(
-          exactRejection ? "eligibility_rejected" : "attempt_failed",
+          "attempt_failed",
           {
             primary_error: message,
             failure_class: failureClass,
-            terminal: exactRejection?.terminal ?? isTerminalNoopError(message),
-            eligibility: exactRejection,
+            terminal: isTerminalNoopError(message),
+            eligibility: failedEpoch.exactEligibility,
             duration_ms: Date.now() - failedEpoch.startedAt,
           },
           failedEpoch
@@ -943,19 +970,11 @@ export function registerAutoCompaction(
         releaseProcessAttempt(failedEpoch.epochId);
         inFlight = false;
 
-        if (exactRejection || isTerminalNoopError(message)) {
+        if (isTerminalNoopError(message)) {
           terminalNoopContextKey = failedEpoch.contextKey;
           consecutiveTransientFailures = 0;
           setActiveEpoch(undefined);
-          notifyOnce(
-            ctx,
-            `noop:${terminalNoopContextKey}:${exactRejection?.reason ?? "nothing_to_compact"}`,
-            `Focusa deferred proactive compaction: ${exactRejection?.reason ?? "nothing_to_compact"}.`,
-            "warning"
-          );
-          const rejectedRequest = activeRequest;
           activeRequest = undefined;
-          rejectedRequest?.onError?.(error);
           return;
         }
 
@@ -1006,7 +1025,7 @@ export function registerAutoCompaction(
                 return;
               }
               const liveUsage = ctx.getContextUsage();
-              const liveDecision = proactiveCompactionDecision(liveUsage, getPolicy());
+              const liveDecision = proactiveCompactionDecision(liveUsage, getPolicy(), ctx.model);
               if (!liveUsage || !liveDecision.trigger) {
                 persist("retry_suppressed", { reason: "live_context_no_longer_requires_action" });
                 clearProcessRetry();
@@ -1075,6 +1094,7 @@ export function registerAutoCompaction(
       ["predicted_pressure", "hard_pressure"].includes(request.triggerClass) &&
       piSupportsToolBoundaryCompaction();
     if (
+      nativeOwnsBoundary ||
       inFlight ||
       retryTimer ||
       processLease.inFlightEpochId ||
@@ -1087,20 +1107,29 @@ export function registerAutoCompaction(
 
     const usage = ctx.getContextUsage();
     const policy = getPolicy();
-    const decision = proactiveCompactionDecision(usage, policy);
+    const decision = proactiveCompactionDecision(usage, policy, ctx.model);
+    if (!decision.trigger) {
+      if (decision.reason === "below_threshold") {
+        terminalNoopContextKey = undefined;
+        lastNoticeKey = undefined;
+      }
+      return "suppressed";
+    }
     const capabilities = providerCompactionCapabilities(ctx);
     const pressureTelemetry = contextPressureTelemetry(ctx, capabilities);
     const candidatePolicy = selectFrozenCompactionPolicy(ctx, pressureTelemetry, capabilities);
+    const override = policyKey && policyKey === compactionRuntimeKey(ctx)
+      ? processLease.operatorOverride : undefined;
     const selectedPolicy = applyOperatorOverride(
       applyCompactionPolicyQuarantine(
         candidatePolicy,
         processLease.projection.quarantinedPolicyKeys,
         processLease.projection.rollbackRoute
       ),
-      processLease.operatorOverride
+      override
     );
     const policySelection =
-      decision.trigger &&
+      decision.trigger && !override && selectedPolicy.reason !== "policy_quarantined" &&
       capabilities.nativeCompaction === "supported" &&
       ["no_op", "curate_context", "checkpoint"].includes(selectedPolicy.route)
         ? {
@@ -1118,7 +1147,7 @@ export function registerAutoCompaction(
       request.triggerClass !== "hard_pressure" &&
       successCooldownRemaining > 0 &&
       policySelection.route !== "no_op" &&
-      !processLease.operatorOverride
+      !override
     ) {
       persist("successful_compaction_hysteresis", {
         remaining_ms: successCooldownRemaining,
@@ -1152,30 +1181,16 @@ export function registerAutoCompaction(
     }
     if (!usage) return "suppressed";
 
-    if (!decision.trigger) {
-      if (decision.reason === "below_threshold") {
-        terminalNoopContextKey = undefined;
-        lastNoticeKey = undefined;
-      }
-      return "suppressed";
-    }
-
     const contextKey = contextEpochKey(ctx);
     if (terminalNoopContextKey === contextKey) return "ineligible";
 
     if (lastAttemptAt !== undefined && Date.now() - lastAttemptAt < policy.cooldownMs) {
-      notifyOnce(
-        ctx,
-        `cooldown:${contextKey}`,
-        `Focusa context pressure is ${(decision.percent ?? 0).toFixed(1)}%; proactive compaction is cooling down.`,
-        "warning"
-      );
       return "suppressed";
     }
 
     const eligibility = evaluateProactiveCompactionEligibility(
       ctx.sessionManager.getBranch(),
-      usage.contextWindow
+      decision.contextWindow
     );
     if (!eligibility.eligible) {
       terminalNoopContextKey = contextKey;
@@ -1224,8 +1239,14 @@ export function registerAutoCompaction(
   processLease.request = maybeCompact;
 
   pi.on("session_before_compact", async (event, ctx) => {
+    if (!ownsRegistrationLease()) return;
     const externalNativeInvocation = !inFlight || !activeEpoch;
     if (externalNativeInvocation) {
+      nativeOwnsBoundary = true;
+      lastAttemptAt = Date.now();
+      if (retryTimer) clearTimeout(retryTimer);
+      retryTimer = undefined;
+      clearProcessRetry();
       const usage = ctx.getContextUsage();
       const nativeReason = (event as { reason?: string }).reason;
       const reason = String(nativeReason || "").toLowerCase();
@@ -1278,21 +1299,23 @@ export function registerAutoCompaction(
     const exactEligibility = evaluateExactPreparation(
       event.preparation.messagesToSummarize,
       event.preparation.turnPrefixMessages,
-      activeEpoch.contextWindow,
-      event.preparation.settings.reserveTokens
+      activeEpoch.contextWindow
     );
     activeEpoch.exactEligibility = exactEligibility;
-    activeEpoch.state = exactEligibility.eligible ? "prepared" : "blocked";
+    activeEpoch.state = "prepared";
+    // Preflight is the only optional cost gate. Never cancel a native operation
+    // already accepted by Pi because its projected history differs from ours.
     if (!exactEligibility.eligible) {
-      if (externalNativeInvocation) {
-        // Focusa improves Pi-owned threshold/overflow compaction but never vetoes
-        // the baseline recovery path because optional ROI preparation is degraded.
-        persist("native_eligibility_observed", { eligibility: exactEligibility }, activeEpoch);
-        setActiveEpoch(undefined);
-        return;
-      }
-      return { cancel: true };
+      persist("native_eligibility_observed", { eligibility: exactEligibility }, activeEpoch);
     }
+  });
+
+  pi.on("session_compact_failed", (event) => {
+    if (!ownsRegistrationLease() || inFlight) return;
+    nativeOwnsBoundary = true;
+    lastAttemptAt = Date.now();
+    persist("native_attempt_failed", { native_reason: event.reason, aborted: event.aborted === true });
+    setActiveEpoch(undefined);
   });
 
   pi.on("agent_end", async (_event, _ctx) => {
@@ -1308,14 +1331,19 @@ export function registerAutoCompaction(
     }
   });
 
-  pi.on("agent_settled", async (_event, ctx) => {
+  pi.on("agent_settled", async (event, ctx) => {
+    // A failed native threshold/overflow attempt is not a request for a
+    // second, manual compact(). Leave retry and prompt ownership with Pi.
+    const nativeAttempted = nativeOwnsBoundary;
+    nativeOwnsBoundary = false;
+    if (("aborted" in event && event.aborted) || nativeAttempted) return;
     maybeCompact(ctx);
   });
 
   pi.on("input", async (event, ctx) => {
     if (!ownsRegistrationLease()) return { action: "continue" as const };
     const usage = ctx.getContextUsage();
-    const percent = proactiveCompactionDecision(usage, getPolicy()).percent ?? 0;
+    const percent = proactiveCompactionDecision(usage, getPolicy(), ctx.model).percent ?? 0;
     if (percent < 95) return { action: "continue" as const };
 
     // Pi owns threshold/overflow compaction and retries the accepted prompt with
@@ -1337,8 +1365,9 @@ export function registerAutoCompaction(
   pi.on("session_compact", async (_event, _ctx) => {
     // The public ctx.compact callback owns an active process epoch. Native/manual
     // completion may reset observation state only when no Focusa call is active.
-    if (processLease.inFlightEpochId) return;
     if (!ownsRegistrationLease()) return;
+    nativeOwnsBoundary = false;
+    if (processLease.inFlightEpochId) return;
     processLease.lastSuccessfulCompactionAt = Date.now();
     if (retryTimer) clearTimeout(retryTimer);
     retryTimer = undefined;
@@ -1349,6 +1378,25 @@ export function registerAutoCompaction(
     terminalNoopContextKey = undefined;
     lastNoticeKey = undefined;
   });
+
+  // session_start runs before project binding. Resolve only once the promoted
+  // attachment is available; a model change invalidates the previous decision.
+  const refreshPolicy = async (ctx: ExtensionContext): Promise<void> => {
+    if (!ownsRegistrationLease()) return;
+    const key = compactionRuntimeKey(ctx);
+    if (!key || key === policyKey) return;
+    const generation = ++policyGeneration;
+    policyKey = undefined;
+    processLease.operatorOverride = undefined;
+    await prewarmCompactionPolicy(ctx, getConfig());
+    const status = await focusaFetch("/compaction/policy");
+    if (generation !== policyGeneration || !ownsRegistrationLease() || key !== compactionRuntimeKey(ctx)) return;
+    if (!status || status.ok === false) return;
+    processLease.operatorOverride = policyOverride(status);
+    policyKey = key;
+  };
+  pi.on("before_agent_start", async (_event, ctx) => refreshPolicy(ctx));
+  pi.on("model_select", async (_event, ctx) => refreshPolicy(ctx));
 
   pi.on("session_start", async (_event, ctx) => {
     if (!ownsRegistrationLease()) return;
@@ -1373,10 +1421,11 @@ export function registerAutoCompaction(
       registration_source: REGISTRATION_SOURCE,
       native_session: ctx.sessionManager.getSessionId(),
     });
-    await prewarmCompactionPolicy(ctx, getConfig()).catch(() => undefined);
-    const policyStatus = await focusaFetch("/compaction/policy").catch(() => null);
-    processLease.operatorOverride = policyOverride(policyStatus);
+    policyGeneration++;
+    policyKey = undefined;
+    processLease.operatorOverride = undefined;
     inFlight = false;
+    nativeOwnsBoundary = false;
     lastAttemptAt = undefined;
     stopCompactionHeartbeat(ctx);
     setActiveEpoch(undefined);
@@ -1413,7 +1462,8 @@ function contextEpochKey(ctx: ExtensionContext): string {
   const meaningful = [...branch]
     .reverse()
     .find((entry) => entry.type !== "custom" || entry.customType !== EVENT_TYPE);
-  return `${ctx.sessionManager.getSessionId()}:${meaningful?.id ?? "empty"}`;
+  return JSON.stringify([ctx.sessionManager.getSessionId(), ctx.model?.provider, ctx.model?.id,
+    ctx.model?.contextWindow, meaningful?.id ?? "empty"]);
 }
 
 function isTerminalNoopError(message: string): boolean {
@@ -1421,10 +1471,8 @@ function isTerminalNoopError(message: string): boolean {
 }
 
 function compactionFailureClass(
-  message: string,
-  exactRejection: ProactiveCompactionEligibility | undefined
-): "eligibility_rejection" | "terminal_noop" | "primary_transport" | "secondary_reentrancy" | "primary" {
-  if (exactRejection) return "eligibility_rejection";
+  message: string
+): "terminal_noop" | "primary_transport" | "secondary_reentrancy" | "primary" {
   if (isTerminalNoopError(message)) return "terminal_noop";
   if (/undefined.*signal|reading ['\"]signal['\"]|compaction.*already.*progress/i.test(message)) {
     return "secondary_reentrancy";

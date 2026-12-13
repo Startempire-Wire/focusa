@@ -16,10 +16,11 @@ NC='\033[0m'
 log_pass(){ echo -e "${GREEN}✓ PASS${NC}: $1"; PASSED=$((PASSED+1)); }
 log_fail(){ echo -e "${RED}✗ FAIL${NC}: $1"; FAILED=$((FAILED+1)); }
 
-if rg -n 'params\.set\("allow_prior_project_trajectory", "true"\)' "$TURNS_FILE" >/dev/null 2>&1; then
-  log_pass "Focus Slice trajectory view allows prior same-project TL fallback"
+if rg -q 'params\.set\("allow_prior_project_trajectory", "false"\)' "$TURNS_FILE" &&
+   rg -q 'query\.set\("allow_prior_project_trajectory", "false"\)' "$ROOT_DIR/apps/pi-extension/src/state.ts"; then
+  log_pass "Focus Slice and automatic refresh require the exact Workstream"
 else
-  log_fail "Focus Slice trajectory view missing allow_prior_project_trajectory fallback"
+  log_fail "Automatic trajectory lookup must not borrow prior Workstream goals"
 fi
 
 if rg -n 'pi_trajectory_prompt_suppressed_prior_project_fallback' "$SESSION_FILE" >/dev/null 2>&1; then

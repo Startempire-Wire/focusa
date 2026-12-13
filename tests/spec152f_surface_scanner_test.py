@@ -57,13 +57,14 @@ baseline_rows = [
     for row in baseline["unmatched_surfaces"]
     if row["surface"] in {"worker", "scheduler", "export", "update", "release"}
 ]
-assert len(baseline_rows) == 29
+assert len(baseline_rows) == 31
 # Runtime coverage resolves every surface to a canonical decision: zero
 # unmatched file matches remain, so the runtime entrypoints live in the
 # frozen reconciliation shard, not in runtime unmatched surfaces.
 assert len(runtime_rows) == 0
-assert baseline["counts"] == {"covered": 600, "unmatched": 390, "total": 990}
-assert runtime["counts"] == {"covered": 981, "unmatched": 0, "total": 981}
+assert baseline["counts"] == {"covered": 719, "unmatched": 502, "total": 1221}
+assert runtime["counts"] == {"covered": 1212, "unmatched": 0, "total": 1212}
+assert baseline["counts"]["total"] - runtime["counts"]["total"] == len(expected_exclusions)
 
 frozen_exclusions = {
     row["symbol_or_route"]
@@ -74,12 +75,16 @@ assert frozen_exclusions == set(expected_exclusions)
 frozen_runtime = {
     row["symbol_or_route"]
     for row in frozen["rows"]
-    if row["resolution"] != "scanner_exclusion_test_only"
+    if row["resolution"] != "scanner_exclusion_test_only" and row["surface"] != "pi_tool"
 }
+# Capability identifiers are not filesystem paths.
+pi_tools = [row for row in frozen["rows"] if row["surface"] == "pi_tool"]
+assert len(pi_tools) == 17
+assert all(row["resolution"] == "inherit_canonical_operation" for row in pi_tools)
 assert frozen_runtime == {
     row["symbol_or_route"] for row in baseline_rows
 } - set(expected_exclusions)
-assert len(frozen_runtime) == 20
+assert len(frozen_runtime) == 22
 
 # Embedded test helpers do not make a production module a test-only path.
 production_with_test_helpers = {
@@ -92,6 +97,7 @@ assert production_with_test_helpers == {
     "crates/focusa-cli/src/commands/export.rs",
     "crates/focusa-cli/src/commands/update.rs",
     "crates/focusa-cli/src/commands/update_trust.rs",
+    "crates/focusa-core/src/callgraph_export.rs",
     "crates/focusa-core/src/release_adapters.rs",
     "crates/focusa-core/src/release_calibration.rs",
     "crates/focusa-core/src/release_cycle.rs",

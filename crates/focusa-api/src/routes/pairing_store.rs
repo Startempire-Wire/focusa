@@ -143,8 +143,16 @@ pub fn get_session(state: &AppState, connect_id: &str) -> Result<Option<Persiste
     ))
 }
 
-pub fn complete_session(state: &AppState, connect_id: &str) -> Result<()> {
-    state.persistence.complete_connect_session(connect_id)?;
+pub fn complete_session(
+    state: &AppState,
+    connect_id: &str,
+    device_id: &str,
+    nonce: &str,
+    issued_at: chrono::DateTime<chrono::Utc>,
+) -> Result<()> {
+    state
+        .persistence
+        .complete_connect_session(connect_id, device_id, nonce, issued_at)?;
     // Same WAL-checkpoint rationale as put_session above.
     let _ = state.persistence.checkpoint_wal();
     Ok(())

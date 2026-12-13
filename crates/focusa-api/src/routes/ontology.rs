@@ -5812,7 +5812,7 @@ fn ontology_value_matches_scope(value: &Value, project_root: &str, continuity_id
     root == project_root && continuity == continuity_id
 }
 
-fn scoped_ontology_state(focusa: &FocusaState, scope: &ScopeContext) -> Option<FocusaState> {
+pub(super) fn scoped_ontology_state(focusa: &FocusaState, scope: &ScopeContext) -> Option<FocusaState> {
     let project_root = scope.project_root.as_deref()?.trim();
     let continuity_id = scope.continuity_id.as_deref()?.trim();
     if project_root.is_empty() || continuity_id.is_empty() {
@@ -5914,6 +5914,8 @@ fn scoped_ontology_state(focusa: &FocusaState, scope: &ScopeContext) -> Option<F
         handle.project_root.as_deref() == Some(project_root)
             && handle.continuity_id.as_deref() == Some(continuity_id)
     });
+    // Cold totals have no Workstream provenance; never present the daemon total as local.
+    scoped.reference_index.cold_handle_count = 0;
     scoped.memory.procedural.retain(|rule| match &rule.scope {
         RuleScope::Global => true,
         RuleScope::Project(root) => root == project_root,

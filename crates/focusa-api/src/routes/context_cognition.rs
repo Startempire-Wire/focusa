@@ -274,16 +274,15 @@ async fn view(
                 None,
             ));
     }
-    if exact_scope_ready
-        && let Some(active_id) = focusa_state.trajectory.active_trajectory_id.as_deref()
-    {
-        if let Some(traj) = focusa_state.trajectory.records.iter().find(|record| {
-            record.trajectory_id == active_id
-                && record.project_root.as_deref() == Some(project_root)
-                && record.continuity_id.as_deref() == continuity_id.as_deref()
-        }) {
-            packet.scope.trajectory_id = Some(traj.trajectory_id.clone());
-        } else {
+    if exact_scope_ready {
+        packet.scope.trajectory_id = super::trajectory::active_persisted_trajectory(
+            &focusa_state,
+            Some(project_root),
+            continuity_id.as_deref(),
+        )
+        .filter(|record| record.hlt_status != focusa_core::types::HltStatus::PreviousValidFallback)
+        .map(|record| record.trajectory_id.clone());
+        if packet.scope.trajectory_id.is_none() {
             packet.selected_context.excluded_context.push(
                 "active trajectory omitted: scope mismatch or missing continuity_id".to_string(),
             );
@@ -291,9 +290,10 @@ async fn view(
     }
 
     // HLT freshness from HLT ledger (append-only, no mutation).
-    if let Ok(Some(latest)) = state
-        .persistence
-        .latest_hlt_for_project(project_root, continuity_id.as_deref())
+    if exact_scope_ready
+        && let Ok(Some(latest)) = state
+            .persistence
+            .latest_hlt_for_project(project_root, continuity_id.as_deref())
     {
         packet.optimization_frame.baseline_score = Some(0.0);
         packet.optimization_frame.eval_score = Some(0.0);
@@ -451,20 +451,12 @@ async fn render(
         ));
     }
 
-    let continuity_id = query
-        .continuity_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let focusa_state = state.focusa.read().await.clone();
-    let workpoint_id = active_workpoint_for_context(
-        &focusa_state,
-        Some(project_root),
-        continuity_id,
-        query.working_subpath_id.as_deref(),
-    )
-    .map(|record| record.workpoint_id.to_string());
-    let trajectory_id = focusa_state.trajectory.active_trajectory_id.clone();
+    // Render the same verified projection as the JSON view, never daemon cursors.
+    let project_root = project_root.to_owned();
+    let Json(view) = view(State(state), axum::extract::Query(query)).await?;
+    let scope = &view["packet"]["scope"];
+    let workpoint_id = scope["workpoint_id"].as_str().map(str::to_owned);
+    let trajectory_id = scope["trajectory_id"].as_str().map(str::to_owned);
 
     let mut lines: Vec<String> = Vec::new();
     lines.push(format!(
@@ -584,6 +576,81 @@ async fn proof(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn render_and_packet_ignore_another_workstreams_goal() {
+        use focusa_core::{scoped_state::ScopeRef, types::TrajectoryProjectionRecord};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        std::fs::create_dir(dir.path().join(".beads")).unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        std::fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(
+            dir.path().join(".focusa-project.json"),
+            json!({
+                "schema":"focusa.project_marker.v1", "canonical_name":"Scope", "project_id":"context-scope", "project_root":root
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (state, _db) = crate::routes::turn::tests::setup_state(None).await;
+        {
+            let mut snapshot = state.focusa.write().await;
+            for id in ["stream-a", "stream-b"] {
+                snapshot
+                    .trajectory
+                    .records
+                    .push(TrajectoryProjectionRecord {
+                        trajectory_id: format!("goal-{id}"),
+                        project_root: Some(root.clone()),
+                        scope_ref: Some(
+                            ScopeRef::project(
+                                "project:context-scope",
+                                root.as_str(),
+                                "Scope",
+                                "fixture:context",
+                            )
+                            .unwrap(),
+                        ),
+                        continuity_id: Some(id.into()),
+                        canonical: true,
+                        ..Default::default()
+                    });
+            }
+            snapshot.trajectory.active_trajectory_id = Some("goal-stream-b".into());
+        }
+        for (stream, expected) in [
+            (Some("stream-a"), Some("goal-stream-a")),
+            (Some("missing"), None),
+            (None, None),
+        ] {
+            let query = || {
+                axum::extract::Query(ContextCognitionRequest {
+                    project_root: Some(root.clone()),
+                    continuity_id: stream.map(str::to_owned),
+                    working_subpath_id: None,
+                    session_id: None,
+                    include_rehydrate_refs: None,
+                })
+            };
+            let Json(packet) = view(State(state.clone()), query()).await.unwrap();
+            let Json(text) = render(State(state.clone()), query()).await.unwrap();
+            if stream.is_some() {
+                assert_eq!(packet["scope_status"], "matched", "{packet}");
+            }
+            assert_eq!(
+                packet["packet"]["scope"]["trajectory_id"].as_str(),
+                expected
+            );
+            assert_eq!(text["trajectory_id"].as_str(), expected);
+            assert!(!text.to_string().contains("goal-stream-b"));
+        }
+    }
 
     #[test]
     fn default_authority_is_advisory() {

@@ -409,18 +409,18 @@ for pattern in GRANT_PATTERNS:
 menubar = load_json(MENUBAR_MAP)
 check(menubar["schema"] == "focusa.spec152f.menubar_action_map.v1", "menubar map schema")
 actions = menubar["actions"]
-check(len(actions) == 85, "menubar action map covers 85 actions")
+check(len(actions) == 88, "menubar action map covers 88 actions including evidence retry, save and refresh")
 classes = {}
 for action in actions:
     classes[action["action_class"]] = classes.get(action["action_class"], 0) + 1
-check(classes == {"navigation_display": 53, "recovery_account": 26, "canonical_operation": 6},
-      "menubar action classes are the current 53/26/6 split")
+check(classes == {"navigation_display": 53, "recovery_account": 26, "canonical_operation": 9},
+      "menubar action classes are the current 53/26/9 split")
 check(menubar["accessibility_fixtures"]["always_reachable"] == ALWAYS_REACHABLE,
       "menubar always-reachable set matches the frozen 9")
 
 # Every canonical operation inherits the canonical family treatment.
 canonical_ops = menubar["canonical_operations"]
-check(len(canonical_ops) == 17, "menubar canonical operations total 17")
+check(len(canonical_ops) == 19, "menubar operations include both evidence settings methods")
 for op_id, op in canonical_ops.items():
     family = op["family"]
     check(family in FAMILIES, f"menubar op {op_id} family {family} is canonical")

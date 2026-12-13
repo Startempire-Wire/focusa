@@ -218,11 +218,12 @@ function refreshNativeSessionPressure(ctx: any, reason: string, entries?: any[])
     adapter: "pi",
     sessionFile,
     entries,
+    live: true,
   });
   getAttachmentRuntime().lastNativeSessionPressure = pressure;
   const operatorAction = nativeSessionPressureOperatorAction(pressure);
   const noticeKey = `${pressure.posture}:${pressure.recommended_action}`;
-  if (pressure.posture === "normal") {
+  if (pressure.recommended_action === "continue") {
     if (getAttachmentRuntime().lastNativeSessionPressureNoticeKey)
       ctx?.ui?.setStatus?.("focusa-pressure", undefined);
     getAttachmentRuntime().lastNativeSessionPressureNoticeKey = "";
@@ -238,7 +239,7 @@ function refreshNativeSessionPressure(ctx: any, reason: string, entries?: any[])
       ctx?.ui?.notify?.(`Focusa native-session pressure: ${pressure.posture}. ${actionCopy}`, "warning");
     }
   }
-  if (reason === "session_start" || pressure.posture !== "normal") {
+  if (reason === "session_start" || pressure.recommended_action !== "continue") {
     focusaPost("/telemetry/trace", {
       event_type: "pi_native_session_pressure",
       payload: {

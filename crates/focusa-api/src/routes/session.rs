@@ -6,7 +6,7 @@
 //! POST /v1/session/start — start a new session
 //! POST /v1/session/resume — restore a previous session
 //! POST /v1/session/close — close current session
-//! POST /v1/session/bind — bind daemon trajectory to discovered session
+//! POST /v1/session/bind — legacy request; cannot attach a discovered session
 
 use crate::routes::bounded::resource_mode_status;
 use crate::routes::project::require_scoped_north_star_mutation_admission;
@@ -1019,57 +1019,44 @@ struct BindSessionRequest {
     trajectory_scope: Option<String>, // "project" or "session"
 }
 
-/// Bind a discovered session to a trajectory scope
-async fn bind_session_to_trajectory(
-    State(state): State<Arc<AppState>>,
-    Json(body): Json<BindSessionRequest>,
-) -> SessionResult {
-    let focusa = state.focusa.read().await;
-    let trajectory_scope = match body.trajectory_scope.as_deref().unwrap_or("project") {
-        "session" => "session",
-        "project" => "project",
-        "" => "project",
-        _ => {
-            return Err(session_failure(
-                StatusCode::BAD_REQUEST,
-                "invalid trajectory_scope",
-                "validation_rejected",
-                "trajectory_scope must be 'project' or 'session'",
-                "Submit trajectory_scope as 'project' or 'session'",
-                "Use a valid trajectory_scope value",
-            ));
-        }
-    };
-
-    let continuity_id = body
-        .continuity_id
-        .unwrap_or_else(|| format!("session-{}", body.session_id));
-    let continuity_id = continuity_id.trim().to_string();
-
-    // Find or create trajectory for this session.
-    let scope_key = if trajectory_scope == "session" {
-        format!("{}:session:{}", body.project_root, body.session_id)
+/// Discovery metadata cannot establish an attachment. This legacy endpoint
+/// has no attachment transaction; a matching projection is not a receipt.
+async fn bind_session_to_trajectory(Json(body): Json<BindSessionRequest>) -> SessionResult {
+    let invalid = body.session_id.trim().is_empty()
+        || body.project_root.trim().is_empty()
+        || body
+            .continuity_id
+            .as_deref()
+            .is_none_or(|id| id.trim().is_empty())
+        || !matches!(
+            body.trajectory_scope.as_deref(),
+            None | Some("project" | "session")
+        );
+    let (status, Json(mut failure)) = if invalid {
+        session_failure(
+            StatusCode::BAD_REQUEST,
+            "invalid session scope",
+            "validation_rejected",
+            "An explicit project, session and continuity are required.",
+            "Verify the existing project and Workstream in the native session.",
+            "Use project or session scope; never derive continuity from a session ID.",
+        )
     } else {
-        body.project_root.clone()
+        session_failure(
+            StatusCode::NOT_IMPLEMENTED,
+            "legacy session binding is unsupported",
+            "session_attachment_unsupported",
+            "A discovered session cannot activate a Workstream through this route.",
+            "Resume the verified project in its native adapter and verify the current Workpoint.",
+            "Do not retry this endpoint to repair an attachment.",
+        )
     };
-
-    // Check if trajectory exists for this scope.
-    let existing_trajectory = focusa.trajectory.records.iter().find(|r| {
-        r.project_root.as_ref() == Some(&body.project_root)
-            && r.continuity_id.as_ref() == Some(&continuity_id)
+    failure["bound"] = json!(false);
+    failure["operation_scope"] = json!("session_bind_only");
+    failure["details"]["tool_result_v1"]["retry"] = json!({
+        "safe": false, "posture": "do_not_retry_unchanged", "reason": failure["failure_class"]
     });
-
-    let result = json!({
-        "session_id": body.session_id,
-        "project_root": body.project_root,
-        "continuity_id": continuity_id,
-        "trajectory_scope": scope_key,
-        "trajectory_scope_mode": trajectory_scope,
-        "trajectory_exists": existing_trajectory.is_some(),
-        "bound": true,
-    });
-
-    Ok(Json(result))
+    Err((status, Json(failure)))
 }
 
 pub fn router() -> Router<Arc<AppState>> {
@@ -1113,6 +1100,32 @@ mod tests {
     fn write_jsonl(path: &Path, payload: &str) {
         let mut f = File::create(path).unwrap();
         f.write_all(payload.as_bytes()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn discovery_is_not_an_attachment_receipt() {
+        for (continuity, scope, expected) in [
+            (None, "project", 400),
+            (Some("work"), "invalid", 400),
+            (Some("work"), "project", 501),
+            (Some("work"), "session", 501),
+        ] {
+            let request = super::BindSessionRequest {
+                session_id: "native".into(),
+                project_root: "/project".into(),
+                continuity_id: continuity.map(String::from),
+                trajectory_scope: Some(scope.into()),
+            };
+            let (status, super::Json(body)) =
+                super::bind_session_to_trajectory(super::Json(request))
+                    .await
+                    .unwrap_err();
+            assert_eq!(status.as_u16(), expected);
+            assert_eq!(body["bound"], false);
+            assert_eq!(body["canonical"], false);
+            assert_eq!(body["details"]["tool_result_v1"]["retry"]["safe"], false);
+            assert_eq!(body["details"]["tool_result_v1"]["side_effects"], json!([]));
+        }
     }
 
     #[test]

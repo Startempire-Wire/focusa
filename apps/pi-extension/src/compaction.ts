@@ -3,7 +3,7 @@
 //        §33.10 (customInstructions), §35.6 (files), §38.1 (trim)
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { requestCoordinatedCompaction } from "./auto-compaction.js";
+import { proactiveCompactionDecision, proactiveCompactionPolicy, requestCoordinatedCompaction } from "./auto-compaction.js";
 import { projectionPressure, renderCompactionResumeProjection, compactionProjectionBudgetTokens } from "./compaction-resume-projection.js";
 import {
   buildProjectWorkstreamKey,
@@ -56,7 +56,7 @@ import {
 import { pushDelta } from "./tools.js";
 import { updateNorthStarCard } from "./north-star.js";
 import { canInjectCompactionMission, safeCompactionRecoveryContext } from "./compaction-resume-safety.js";
-import { captureResumeRequest, isResumeRequestCurrent, type ResumeRequestBinding } from "./workpoint-request-binding.js";
+import { captureResumeRequest, isResumeRequestCurrent, workpointMatchesCheckout, type ResumeRequestBinding } from "./workpoint-request-binding.js";
 import { compactionDeliveryAckEligible } from "./compaction-delivery-ack.js";
 
 function basename(value: string): string {
@@ -903,7 +903,7 @@ function queueCompactionResumeContext(ctx: any, resumeProjection: string): boole
   runtime.compactResumePending = false;
   persistState();
   if (ctx.hasUI) {
-    ctx.ui.notify("✅ Compaction done — Focusa context deferred to the next operator turn", "info");
+    ctx.ui.setStatus?.("focusa-auto-compaction", undefined);
   }
   return true;
 }
@@ -928,8 +928,10 @@ type ActiveCompactionEpoch = {
   startedAt: number;
 };
 
-let activeCompactionEpoch: ActiveCompactionEpoch | null = null;
-let activeCompactionPreparation: object | null = null;
+// Native completion belongs to the attachment that prepared it. A different
+// session on this extension instance cannot retire or consume its epoch.
+type CompactionSlot = { epoch: ActiveCompactionEpoch | null };
+const compactionSlots = new WeakMap<object, CompactionSlot>();
 
 async function withCompactionDeadline<T>(
   signal: AbortSignal | undefined,
@@ -958,13 +960,12 @@ function compactionEpochKey(event: any): string {
 }
 
 async function prepareCompactionEpoch(event: any): Promise<CompactionPrepareResult | null> {
-  const invocation = {};
-  activeCompactionPreparation = invocation;
-  activeCompactionEpoch = null;
-  const scope = currentCompactionScope();
-  if (!scope || !getAttachmentRuntime().focusaAvailable) return null;
-  const epochKey = compactionEpochKey(event);
   const runtime = getAttachmentRuntime();
+  const slot: CompactionSlot = { epoch: null };
+  compactionSlots.set(runtime, slot);
+  const scope = currentCompactionScope();
+  if (!scope || !runtime.focusaAvailable) return null;
+  const epochKey = compactionEpochKey(event);
   // A literal continuation or review is still current steering, not an empty
   // request or permission to fall back to an older mission.
   const requestBinding = captureResumeRequest(runtime, runtime.currentAsk?.text || "");
@@ -1004,7 +1005,7 @@ async function prepareCompactionEpoch(event: any): Promise<CompactionPrepareResu
       }),
     })
   );
-  if (activeCompactionPreparation !== invocation ||
+  if (compactionSlots.get(runtime) !== slot ||
       !result?.epoch_id || !["prepared", "degraded"].includes(String(result.status))) return null;
   const preparedAsk = result.resume_projection?.current_ask;
   if (!isResumeRequestCurrent(requestBinding, getAttachmentRuntime()) ||
@@ -1012,8 +1013,7 @@ async function prepareCompactionEpoch(event: any): Promise<CompactionPrepareResu
       preparedAsk?.text_complete !== true || preparedAsk.text !== requestBinding.evaluatedAsk ||
       preparedAsk.source_turn_id !== requestBinding.turnId ||
       !/^sha256:[a-f0-9]{64}$/.test(String(result.semantic_digest || ""))) return null;
-  activeCompactionPreparation = null;
-  activeCompactionEpoch = {
+  slot.epoch = {
     epochId: String(result.epoch_id),
     scope: structuredClone(scope),
     prepare: structuredClone(result),
@@ -1024,9 +1024,11 @@ async function prepareCompactionEpoch(event: any): Promise<CompactionPrepareResu
   return result;
 }
 
-async function runPostCompactionVerification(event: any, ctx: any): Promise<void> {
-  const runtime = getAttachmentRuntime();
-  const epoch = activeCompactionEpoch;
+async function runPostCompactionVerification(event: any, ctx: any,
+  runtime = getAttachmentRuntime(), slot = compactionSlots.get(runtime)): Promise<void> {
+  const stillCurrent = () => getAttachmentRuntime() === runtime && compactionSlots.get(runtime) === slot;
+  if (!stillCurrent()) return;
+  const epoch = slot?.epoch;
   try {
     scheduleCompactionMemoryEvaluation();
     if (!epoch) {
@@ -1073,13 +1075,14 @@ async function runPostCompactionVerification(event: any, ctx: any): Promise<void
         }),
       })
     );
-    if (activeCompactionEpoch !== epoch || verification?.status !== "verified" ||
+    if (!stillCurrent()) return;
+    if (verification?.status !== "verified" ||
         verification?.semantic_digest !== epoch.prepare.semantic_digest ||
         verification?.required_fields_preserved !== true ||
         JSON.stringify(epoch.prepare.resume_projection) !== epoch.preparedProjectionJson ||
         !isResumeRequestCurrent(epoch.requestBinding, getAttachmentRuntime()) ||
         JSON.stringify(epoch.scope) !== JSON.stringify(currentCompactionScope())) {
-      if (activeCompactionEpoch === epoch) runtime.compactResumeDeliveryState = "failed";
+      runtime.compactResumeDeliveryState = "failed";
       return;
     }
     runtime.lastCompactResumeKey = compactionEpochKey(event);
@@ -1089,12 +1092,16 @@ async function runPostCompactionVerification(event: any, ctx: any): Promise<void
     const projection = epoch.prepare.resume_projection;
     const liveScope = currentCompactionScope();
     const resumeText =
-      projection && liveScope && canInjectCompactionMission(projection, liveScope)
+      projection && liveScope && canInjectCompactionMission(projection, liveScope) &&
+      epoch.requestBinding.sessionId && projection.scope?.session_id === epoch.requestBinding.sessionId &&
+      workpointMatchesCheckout(projection.workpoint, epoch.requestBinding.workingSubpathId || "",
+        epoch.requestBinding.primaryCheckout)
         ? renderResumeProjection(projection)
         : safeCompactionRecoveryContext(runtime.currentAsk?.text || "",
             compactionProjectionBudgetTokens(projectionPressure(projection, runtime.currentTier)) * 4);
     queueCompactionResumeContext(ctx, resumeText);
   } catch (error) {
+    if (!stillCurrent()) return;
     runtime.compactResumePending = false;
     runtime.compactResumeDeliveryState = "failed";
     console.warn("[focusa] post-compaction verification degraded; Pi remains authoritative:", error);
@@ -1105,17 +1112,22 @@ async function runPostCompactionVerification(event: any, ctx: any): Promise<void
       );
     }
   } finally {
-    runtime.compactionVerifyPendingKey = "";
-    if (activeCompactionEpoch === epoch) activeCompactionEpoch = null;
-    const liveScope = currentCompactionScope();
-    if (liveScope?.root_scope?.root_path) {
-      await refreshTrajectoryClarityLifecycle(
-        "post_compaction",
-        String(liveScope.root_scope.root_path)
-      ).catch(() => null);
+    if (stillCurrent()) {
+      runtime.compactionVerifyPendingKey = "";
+      if (slot) slot.epoch = null;
+      const liveScope = currentCompactionScope();
+      if (liveScope?.root_scope?.root_path) {
+        await refreshTrajectoryClarityLifecycle(
+          "post_compaction",
+          String(liveScope.root_scope.root_path)
+        ).catch(() => null);
+      }
+      if (stillCurrent()) {
+        compactionSlots.delete(runtime);
+        persistState();
+        updateNorthStarCard(ctx, "post_compaction");
+      }
     }
-    persistState();
-    updateNorthStarCard(ctx, "post_compaction");
   }
 }
 
@@ -1138,7 +1150,6 @@ export function registerCompaction(pi: ExtensionAPI) {
       }
       return undefined;
     } catch (error) {
-      activeCompactionEpoch = null;
       console.warn("[focusa] compaction prepare degraded; using Pi native compaction:", error);
       if (ctx.hasUI) {
         ctx.ui.notify("Focusa prepare degraded; continuing with Pi native compaction.", "warning");
@@ -1168,8 +1179,11 @@ export function registerCompaction(pi: ExtensionAPI) {
       recorded_at: new Date().toISOString(),
       delivery_state: "pending",
     });
+    const slot = compactionSlots.get(runtime) ?? { epoch: null };
+    compactionSlots.set(runtime, slot);
     setTimeout(() => {
-      void runPostCompactionVerification(event, ctx).catch((error) => {
+      void runPostCompactionVerification(event, ctx, runtime, slot).catch((error) => {
+        if (getAttachmentRuntime() !== runtime || compactionSlots.get(runtime) !== slot) return;
         runtime.compactionVerifyPendingKey = "";
         runtime.compactResumePending = false;
         runtime.compactResumeDeliveryState = "failed";
@@ -1237,7 +1251,11 @@ export async function checkCompactionTier(ctx: any): Promise<void> {
   const hourlyOk = getAttachmentRuntime().compactsThisHour < cfg.maxCompactionsPerHour;
   const turnsOk = getAttachmentRuntime().turnsSinceCompact >= cfg.minTurnsBetweenCompactions;
   const canCompact = cooldownOk && hourlyOk && turnsOk;
-  const pressureAction = classifyBloatgaurdPressureAction(pct, cfg, canCompact);
+  const decision = proactiveCompactionDecision(usage, proactiveCompactionPolicy(cfg), ctx.model);
+  const tier = classifyBloatgaurdPressureAction(pct, cfg, canCompact);
+  // A token cap can precede the percentage tier. Use the coordinator's exact
+  // threshold on active turns too; never wait until an idle operator prompt.
+  const pressureAction = decision.trigger && canCompact && tier !== "hard" ? "auto" : tier;
 
   const onDone = () => {
     resetLiveContextPressureAfterCompaction();
