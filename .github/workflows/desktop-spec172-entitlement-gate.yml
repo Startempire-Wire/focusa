@@ -30,7 +30,7 @@ permissions:
 jobs:
   entitlement-gate:
     name: Desktop Spec 172 entitlement gate
-    runs-on: self-hosted
+    runs-on: [self-hosted, Linux, X64, ovh-build-2]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6

@@ -22,6 +22,7 @@ class SourceRunnerRouting(unittest.TestCase):
         self.assertIn("ovh-build-2", lane)
         for name, job in [
             ("ci.yml", "commit-messages"),
+            ("desktop-spec172-entitlement-gate.yml", "entitlement-gate"),
             ("spec152-documentation-consistency.yml", "consistency"),
             ("structural-guards.yml", "guards"),
         ]:
@@ -32,7 +33,7 @@ class SourceRunnerRouting(unittest.TestCase):
 
     def test_canonical_validator_rejects_unlabelled_source_validation(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for name in ["ci.yml", "structural-guards.yml", "spec152-documentation-consistency.yml"]:
+            for name in sorted(owner.SOURCE_VALIDATION_WORKFLOWS):
                 path = Path(tmp) / name
                 path.write_text("name: fixture\non: push\njobs:\n  check:\n    runs-on: self-hosted\n    steps: []\n")
                 with self.subTest(workflow=name):
