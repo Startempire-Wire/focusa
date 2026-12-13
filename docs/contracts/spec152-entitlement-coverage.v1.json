@@ -1,7 +1,7 @@
 {
   "counts": {
-    "covered": 1207,
-    "total": 1207,
+    "covered": 1212,
+    "total": 1212,
     "unmatched": 0
   },
   "coverage": [
@@ -1383,7 +1383,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:738"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:744"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1395,7 +1395,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:739"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:745"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1407,7 +1407,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:748"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:754"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1419,7 +1419,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:749"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:755"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1431,7 +1431,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:757"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:763"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1443,7 +1443,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:758"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:764"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1455,7 +1455,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:759"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:765"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1467,19 +1467,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:773"
-    },
-    {
-      "feature": "focusa.core.workpoint",
-      "gate_location": "inherit_canonical_operation",
-      "limit_bucket": null,
-      "mutation_class": "mutation",
-      "pre_side_effect_test": "required",
-      "product": "focusa",
-      "recovery_allowance": false,
-      "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
-      "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:780"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:779"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1515,7 +1503,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:810"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:798"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1527,7 +1515,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:814"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:816"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1539,7 +1527,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:824"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:820"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1551,7 +1539,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:825"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:830"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1563,7 +1551,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:833"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:831"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1575,7 +1563,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:854"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:839"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1587,7 +1575,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:858"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:860"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1599,7 +1587,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:859"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:864"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1611,7 +1599,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:881"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:865"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1623,7 +1611,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:883"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:884"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1635,7 +1623,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:890"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:886"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1647,7 +1635,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:902"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:893"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1659,7 +1647,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:926"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:905"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1671,7 +1659,31 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:931"
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:924"
+    },
+    {
+      "feature": "focusa.core.workpoint",
+      "gate_location": "inherit_canonical_operation",
+      "limit_bucket": null,
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
+      "product": "focusa",
+      "recovery_allowance": false,
+      "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
+      "surface": "menubar",
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:929"
+    },
+    {
+      "feature": "focusa.core.workpoint",
+      "gate_location": "inherit_canonical_operation",
+      "limit_bucket": null,
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
+      "product": "focusa",
+      "recovery_allowance": false,
+      "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
+      "surface": "menubar",
+      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:937"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1693,9 +1705,9 @@
       "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
-      "source": "apps/menubar/src/lib/components/FirstRunWizard.svelte",
+      "source": "apps/menubar/src/lib/components/PairingPanel.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/FirstRunWizard.svelte:941"
+      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:125"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1707,7 +1719,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/PairingPanel.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:124"
+      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:160"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1719,7 +1731,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/PairingPanel.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:159"
+      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:166"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1731,7 +1743,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/PairingPanel.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:165"
+      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:172"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1743,7 +1755,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/PairingPanel.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:171"
+      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:179"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1755,31 +1767,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/PairingPanel.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:178"
-    },
-    {
-      "feature": "focusa.core.workpoint",
-      "gate_location": "inherit_canonical_operation",
-      "limit_bucket": null,
-      "mutation_class": "mutation",
-      "pre_side_effect_test": "required",
-      "product": "focusa",
-      "recovery_allowance": false,
-      "source": "apps/menubar/src/lib/components/PairingPanel.svelte",
-      "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:199"
-    },
-    {
-      "feature": "focusa.core.workpoint",
-      "gate_location": "inherit_canonical_operation",
-      "limit_bucket": null,
-      "mutation_class": "mutation",
-      "pre_side_effect_test": "required",
-      "product": "focusa",
-      "recovery_allowance": false,
-      "source": "apps/menubar/src/lib/components/PairingPanel.svelte",
-      "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:214"
+      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:200"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1803,7 +1791,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/PairingPanel.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:224"
+      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:216"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1815,7 +1803,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/PairingPanel.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:240"
+      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:225"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1851,7 +1839,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/PairingPanel.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:262"
+      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:243"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1863,7 +1851,19 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/PairingPanel.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:279"
+      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:263"
+    },
+    {
+      "feature": "focusa.core.workpoint",
+      "gate_location": "inherit_canonical_operation",
+      "limit_bucket": null,
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
+      "product": "focusa",
+      "recovery_allowance": false,
+      "source": "apps/menubar/src/lib/components/PairingPanel.svelte",
+      "surface": "menubar",
+      "symbol_or_route": "apps/menubar/src/lib/components/PairingPanel.svelte:280"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1911,7 +1911,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/Settings.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:197"
+      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:237"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1923,7 +1923,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/Settings.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:198"
+      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:238"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -1935,79 +1935,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/Settings.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:230"
-    },
-    {
-      "feature": "focusa.core.workpoint",
-      "gate_location": "inherit_canonical_operation",
-      "limit_bucket": null,
-      "mutation_class": "mutation",
-      "pre_side_effect_test": "required",
-      "product": "focusa",
-      "recovery_allowance": false,
-      "source": "apps/menubar/src/lib/components/Settings.svelte",
-      "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:231"
-    },
-    {
-      "feature": "focusa.core.workpoint",
-      "gate_location": "inherit_canonical_operation",
-      "limit_bucket": null,
-      "mutation_class": "mutation",
-      "pre_side_effect_test": "required",
-      "product": "focusa",
-      "recovery_allowance": false,
-      "source": "apps/menubar/src/lib/components/Settings.svelte",
-      "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:243"
-    },
-    {
-      "feature": "focusa.core.workpoint",
-      "gate_location": "inherit_canonical_operation",
-      "limit_bucket": null,
-      "mutation_class": "mutation",
-      "pre_side_effect_test": "required",
-      "product": "focusa",
-      "recovery_allowance": false,
-      "source": "apps/menubar/src/lib/components/Settings.svelte",
-      "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:244"
-    },
-    {
-      "feature": "focusa.core.workpoint",
-      "gate_location": "inherit_canonical_operation",
-      "limit_bucket": null,
-      "mutation_class": "mutation",
-      "pre_side_effect_test": "required",
-      "product": "focusa",
-      "recovery_allowance": false,
-      "source": "apps/menubar/src/lib/components/Settings.svelte",
-      "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:249"
-    },
-    {
-      "feature": "focusa.core.workpoint",
-      "gate_location": "inherit_canonical_operation",
-      "limit_bucket": null,
-      "mutation_class": "mutation",
-      "pre_side_effect_test": "required",
-      "product": "focusa",
-      "recovery_allowance": false,
-      "source": "apps/menubar/src/lib/components/Settings.svelte",
-      "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:252"
-    },
-    {
-      "feature": "focusa.core.workpoint",
-      "gate_location": "inherit_canonical_operation",
-      "limit_bucket": null,
-      "mutation_class": "mutation",
-      "pre_side_effect_test": "required",
-      "product": "focusa",
-      "recovery_allowance": false,
-      "source": "apps/menubar/src/lib/components/Settings.svelte",
-      "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:261"
+      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:270"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -2031,7 +1959,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/Settings.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:277"
+      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:283"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -2043,7 +1971,7 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/Settings.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:304"
+      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:284"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -2055,7 +1983,91 @@
       "recovery_allowance": false,
       "source": "apps/menubar/src/lib/components/Settings.svelte",
       "surface": "menubar",
-      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:308"
+      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:289"
+    },
+    {
+      "feature": "focusa.core.workpoint",
+      "gate_location": "inherit_canonical_operation",
+      "limit_bucket": null,
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
+      "product": "focusa",
+      "recovery_allowance": false,
+      "source": "apps/menubar/src/lib/components/Settings.svelte",
+      "surface": "menubar",
+      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:292"
+    },
+    {
+      "feature": "focusa.core.workpoint",
+      "gate_location": "inherit_canonical_operation",
+      "limit_bucket": null,
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
+      "product": "focusa",
+      "recovery_allowance": false,
+      "source": "apps/menubar/src/lib/components/Settings.svelte",
+      "surface": "menubar",
+      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:301"
+    },
+    {
+      "feature": "focusa.core.workpoint",
+      "gate_location": "inherit_canonical_operation",
+      "limit_bucket": null,
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
+      "product": "focusa",
+      "recovery_allowance": false,
+      "source": "apps/menubar/src/lib/components/Settings.svelte",
+      "surface": "menubar",
+      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:311"
+    },
+    {
+      "feature": "focusa.core.workpoint",
+      "gate_location": "inherit_canonical_operation",
+      "limit_bucket": null,
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
+      "product": "focusa",
+      "recovery_allowance": false,
+      "source": "apps/menubar/src/lib/components/Settings.svelte",
+      "surface": "menubar",
+      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:319"
+    },
+    {
+      "feature": "focusa.core.workpoint",
+      "gate_location": "inherit_canonical_operation",
+      "limit_bucket": null,
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
+      "product": "focusa",
+      "recovery_allowance": false,
+      "source": "apps/menubar/src/lib/components/Settings.svelte",
+      "surface": "menubar",
+      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:320"
+    },
+    {
+      "feature": "focusa.core.workpoint",
+      "gate_location": "inherit_canonical_operation",
+      "limit_bucket": null,
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
+      "product": "focusa",
+      "recovery_allowance": false,
+      "source": "apps/menubar/src/lib/components/Settings.svelte",
+      "surface": "menubar",
+      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:349"
+    },
+    {
+      "feature": "focusa.core.workpoint",
+      "gate_location": "inherit_canonical_operation",
+      "limit_bucket": null,
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
+      "product": "focusa",
+      "recovery_allowance": false,
+      "source": "apps/menubar/src/lib/components/Settings.svelte",
+      "surface": "menubar",
+      "symbol_or_route": "apps/menubar/src/lib/components/Settings.svelte:353"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -2440,6 +2452,18 @@
       "source": "docs/focusa-api/routes/call_stack.md",
       "surface": "operation",
       "symbol_or_route": "focusa.call_stack.verify"
+    },
+    {
+      "feature": "focusa.core.workpoint",
+      "gate_location": "focusa-api entitlement middleware",
+      "limit_bucket": null,
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
+      "product": "focusa",
+      "recovery_allowance": false,
+      "source": "docs/155-focusa-callgraph-workflow-and-flow-mesh-execution-integration-spec.md",
+      "surface": "operation",
+      "symbol_or_route": "focusa.callgraph.validate"
     },
     {
       "feature": "focusa.core.workpoint",
@@ -3556,6 +3580,18 @@
       "source": "docs/focusa-api/routes/project.md",
       "surface": "operation",
       "symbol_or_route": "focusa.project.identity"
+    },
+    {
+      "feature": "focusa.core.mission",
+      "gate_location": "focusa-api entitlement middleware",
+      "limit_bucket": null,
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
+      "product": "focusa",
+      "recovery_allowance": false,
+      "source": "docs/162-remote-workspace-binding-design.md",
+      "surface": "operation",
+      "symbol_or_route": "focusa.project.remote.verify"
     },
     {
       "feature": "focusa.core.mission",
@@ -6246,6 +6282,20 @@
       "symbol_or_route": "crates/focusa-core/src/temporal_release_gate.rs"
     },
     {
+      "feature": "focusa.core.workpoint",
+      "gate_location": "route entitlement middleware",
+      "limit_bucket": null,
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
+      "product": "focusa",
+      "recovery_allowance": false,
+      "source": [
+        "crates/focusa-api/src/routes/screenshot_settings.rs"
+      ],
+      "surface": "rest",
+      "symbol_or_route": "/api/screenshot/settings"
+    },
+    {
       "feature": null,
       "gate_location": null,
       "limit_bucket": null,
@@ -7383,8 +7433,8 @@
       "feature": "focusa.core.evidence",
       "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "mutation",
-      "pre_side_effect_test": "required",
+      "mutation_class": "read",
+      "pre_side_effect_test": "not_applicable",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -7436,11 +7486,11 @@
       "symbol_or_route": "/v1/background-jobs/wait"
     },
     {
-      "feature": null,
-      "gate_location": null,
+      "feature": "focusa.core.workpoint",
+      "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "read",
-      "pre_side_effect_test": "not_applicable",
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -7618,11 +7668,11 @@
       "symbol_or_route": "/v1/bloatgaurd/optical/imaged-kinds"
     },
     {
-      "feature": null,
-      "gate_location": null,
+      "feature": "focusa.core.workpoint",
+      "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "read",
-      "pre_side_effect_test": "not_applicable",
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -11530,8 +11580,8 @@
       "feature": "focusa.core.evidence",
       "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "read",
-      "pre_side_effect_test": "not_applicable",
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -11555,7 +11605,7 @@
       "symbol_or_route": "/v1/prediction-questions"
     },
     {
-      "feature": "focusa.core.workpoint",
+      "feature": "focusa.core.evidence",
       "gate_location": "route entitlement middleware",
       "limit_bucket": null,
       "mutation_class": "mutation",
@@ -11667,11 +11717,11 @@
       "symbol_or_route": "/v1/predictions/{prediction_id}/evaluate"
     },
     {
-      "feature": null,
-      "gate_location": null,
+      "feature": "focusa.core.workpoint",
+      "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "read",
-      "pre_side_effect_test": "not_applicable",
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -11681,11 +11731,11 @@
       "symbol_or_route": "/v1/preload/build"
     },
     {
-      "feature": null,
-      "gate_location": null,
+      "feature": "focusa.core.workpoint",
+      "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "read",
-      "pre_side_effect_test": "not_applicable",
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -11723,11 +11773,11 @@
       "symbol_or_route": "/v1/preload/receipt-commit"
     },
     {
-      "feature": null,
-      "gate_location": null,
+      "feature": "focusa.core.workpoint",
+      "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "read",
-      "pre_side_effect_test": "not_applicable",
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -11737,11 +11787,11 @@
       "symbol_or_route": "/v1/preload/receipt-preview"
     },
     {
-      "feature": null,
-      "gate_location": null,
+      "feature": "focusa.core.workpoint",
+      "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "read",
-      "pre_side_effect_test": "not_applicable",
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -11751,11 +11801,11 @@
       "symbol_or_route": "/v1/preload/render"
     },
     {
-      "feature": null,
-      "gate_location": null,
+      "feature": "focusa.core.workpoint",
+      "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "read",
-      "pre_side_effect_test": "not_applicable",
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -12073,11 +12123,11 @@
       "symbol_or_route": "/v1/project/session-transfer"
     },
     {
-      "feature": null,
-      "gate_location": null,
+      "feature": "focusa.core.workpoint",
+      "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "read",
-      "pre_side_effect_test": "not_applicable",
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -12185,11 +12235,11 @@
       "symbol_or_route": "/v1/prompt/assemble"
     },
     {
-      "feature": null,
-      "gate_location": null,
+      "feature": "focusa.core.workpoint",
+      "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "read",
-      "pre_side_effect_test": "not_applicable",
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -12409,11 +12459,11 @@
       "symbol_or_route": "/v1/reflect/run"
     },
     {
-      "feature": null,
-      "gate_location": null,
+      "feature": "focusa.core.workpoint",
+      "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "read",
-      "pre_side_effect_test": "not_applicable",
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -12505,6 +12555,20 @@
       ],
       "surface": "rest",
       "symbol_or_route": "/v1/remote-workspaces/bindings/revoke"
+    },
+    {
+      "feature": "focusa.core.mission",
+      "gate_location": "route entitlement middleware",
+      "limit_bucket": null,
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
+      "product": "focusa",
+      "recovery_allowance": false,
+      "source": [
+        "crates/focusa-api/src/routes/remote_workspaces.rs"
+      ],
+      "surface": "rest",
+      "symbol_or_route": "/v1/remote-workspaces/bindings/verify"
     },
     {
       "feature": "focusa.core.evidence",
@@ -12773,11 +12837,11 @@
       "symbol_or_route": "/v1/shutdown"
     },
     {
-      "feature": null,
-      "gate_location": null,
+      "feature": "focusa.agent.silent_sessions",
+      "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "read",
-      "pre_side_effect_test": "not_applicable",
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -12913,11 +12977,11 @@
       "symbol_or_route": "/v1/silent-sessions/wait"
     },
     {
-      "feature": null,
-      "gate_location": null,
+      "feature": "focusa.agent.silent_sessions",
+      "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "read",
-      "pre_side_effect_test": "not_applicable",
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -13641,11 +13705,11 @@
       "symbol_or_route": "/v1/sync/crdt/import"
     },
     {
-      "feature": null,
-      "gate_location": null,
+      "feature": "focusa.team.multi_operator",
+      "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "read",
-      "pre_side_effect_test": "not_applicable",
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -14299,11 +14363,11 @@
       "symbol_or_route": "/v1/temporal/status"
     },
     {
-      "feature": null,
-      "gate_location": null,
+      "feature": "focusa.core.workpoint",
+      "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "read",
-      "pre_side_effect_test": "not_applicable",
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -14719,11 +14783,11 @@
       "symbol_or_route": "/v1/turn/start"
     },
     {
-      "feature": null,
-      "gate_location": null,
+      "feature": "focusa.core.workpoint",
+      "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "read",
-      "pre_side_effect_test": "not_applicable",
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -14775,11 +14839,11 @@
       "symbol_or_route": "/v1/update/apply"
     },
     {
-      "feature": null,
-      "gate_location": null,
+      "feature": "focusa.update.apply",
+      "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "read",
-      "pre_side_effect_test": "not_applicable",
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -14803,11 +14867,11 @@
       "symbol_or_route": "/v1/update/history"
     },
     {
-      "feature": null,
-      "gate_location": null,
+      "feature": "focusa.update.apply",
+      "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "read",
-      "pre_side_effect_test": "not_applicable",
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -14817,11 +14881,11 @@
       "symbol_or_route": "/v1/update/notifications"
     },
     {
-      "feature": null,
-      "gate_location": null,
+      "feature": "focusa.update.apply",
+      "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "read",
-      "pre_side_effect_test": "not_applicable",
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -14831,11 +14895,11 @@
       "symbol_or_route": "/v1/update/plan"
     },
     {
-      "feature": null,
-      "gate_location": null,
+      "feature": "focusa.update.apply",
+      "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "read",
-      "pre_side_effect_test": "not_applicable",
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -14859,11 +14923,11 @@
       "symbol_or_route": "/v1/update/rollback"
     },
     {
-      "feature": null,
-      "gate_location": null,
+      "feature": "focusa.update.apply",
+      "gate_location": "route entitlement middleware",
       "limit_bucket": null,
-      "mutation_class": "read",
-      "pre_side_effect_test": "not_applicable",
+      "mutation_class": "mutation",
+      "pre_side_effect_test": "required",
       "product": "focusa",
       "recovery_allowance": false,
       "source": [
@@ -15906,9 +15970,9 @@
   },
   "schema": "focusa.entitlement_coverage.v1",
   "source_digests": {
-    "docs/contracts/spec135/generated-contract-v1/operation-registry.json": "71966a23b79c616af9ccbbab141d0146fb40acf7fcc7b5df48caa8bec3886069",
-    "docs/contracts/spec141/generated-capability-v2/agent-capability-descriptors.json": "2262109587592062f0c43841873ca88c142133e1a4d9456a6192e104a940e9ac",
-    "docs/contracts/spec141/generated-capability-v2/route-classification.json": "582092ac2227bddbcf284e35940d36c24844497a86c331baea93a391676e4b73"
+    "docs/contracts/spec135/generated-contract-v1/operation-registry.json": "8f92e4892bf4eba09be619e9797699e485a5d1089980dd831a8d211c80689c63",
+    "docs/contracts/spec141/generated-capability-v2/agent-capability-descriptors.json": "d7ff3acc57e77c2a0695111fba0758f3d28184c18f1542486095fb3dfe05cc40",
+    "docs/contracts/spec141/generated-capability-v2/route-classification.json": "b7cd4a8df0fea27231ce1f2e3ba4a63784fd93765c3e6a86859c6b0c4ed3e920"
   },
   "unmatched_surfaces": []
 }

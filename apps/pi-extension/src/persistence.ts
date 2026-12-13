@@ -119,17 +119,18 @@ function sidecarPathForRevision(key: string, revision: number, semanticDigest: s
   return join(persistenceRoot(), `${key}.r${revision}.${digestSuffix}.json`);
 }
 
+function sidecarRevision(path: string): number {
+  const value = Number(/\.r(\d+)\.[a-f0-9]{16}\.json$/.exec(path)?.[1]);
+  return Number.isSafeInteger(value) ? value : -1;
+}
+
 function sidecarCandidates(key: string): string[] {
   validateSidecarKey(key);
   const prefix = `${key}.r`;
   try {
     return readdirSync(persistenceRoot())
-      .filter((name) => name.startsWith(prefix) && name.endsWith(".json"))
-      .sort((a, b) => {
-        const revisionA = Number(a.slice(prefix.length).split(".", 1)[0] || 0);
-        const revisionB = Number(b.slice(prefix.length).split(".", 1)[0] || 0);
-        return revisionB - revisionA;
-      })
+      .filter((name) => name.startsWith(prefix) && sidecarRevision(name) >= 0)
+      .sort((a, b) => sidecarRevision(b) - sidecarRevision(a))
       .map((name) => join(persistenceRoot(), name));
   } catch {
     return [];
@@ -141,7 +142,7 @@ export function writeRecoverySidecar(
   semanticDigest: string,
   revision: number,
   faultAt?: PersistenceFaultBoundary
-): { key: string; bytes: number } {
+): { key: string; bytes: number; revision: number } {
   injectPersistenceFault("prepare", faultAt);
   const projectRoot = String(recoveryState.projectRoot || "").trim();
   const sessionId = String(recoveryState.sessionId || "").trim();
@@ -150,6 +151,13 @@ export function writeRecoverySidecar(
   const key = sidecarKey(projectRoot, sessionId);
   const directory = persistenceRoot();
   mkdirSync(directory, { recursive: true, mode: 0o700 });
+  // Pi restarts its in-memory counter at zero. Use the durable high-water mark
+  // for this root/session only; never consult saved task content for authority.
+  const latest = sidecarCandidates(key)[0];
+  if (latest && latest !== sidecarPathForRevision(key, revision, semanticDigest)) {
+    revision = Math.max(revision, sidecarRevision(latest) + 1);
+  }
+  if (!Number.isSafeInteger(revision) || revision < 0) throw new Error("invalid persistence revision");
   const target = sidecarPathForRevision(key, revision, semanticDigest);
   injectPersistenceFault("manifest", faultAt);
   const envelope = {
@@ -185,6 +193,7 @@ export function writeRecoverySidecar(
     }
     injectPersistenceFault("commit", faultAt);
     for (const stale of sidecarCandidates(key).slice(PERSISTENCE_SIDECAR_GENERATIONS)) {
+      if (stale === target) continue;
       try {
         unlinkSync(stale);
       } catch {
@@ -206,7 +215,7 @@ export function writeRecoverySidecar(
     }
     throw error;
   }
-  return { key, bytes };
+  return { key, bytes, revision };
 }
 
 export function loadPersistedRecoveryState(
@@ -241,7 +250,8 @@ export function loadPersistedRecoveryState(
       if (!recoveryState || typeof recoveryState !== "object") continue;
       if (semanticPersistenceDigest(recoveryState) !== parsed.semanticDigest) continue;
       if (String(recoveryState.sessionId || "") !== sessionId ||
-          String(recoveryState.projectRoot || "").trim() !== projectRoot) continue;
+          String(recoveryState.projectRoot || "").trim() !== projectRoot ||
+          (anchor.continuityId != null && anchor.continuityId !== recoveryState.continuityId)) continue;
       return recoveryState;
     } catch {
       continue;

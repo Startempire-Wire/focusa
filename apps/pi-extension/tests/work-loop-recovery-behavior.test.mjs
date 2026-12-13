@@ -5,6 +5,36 @@ import { loadRegisteredTool } from './helpers/registered-tool-harness.mjs';
 
 const source = process.env.FOCUSA_TEST_TOOLS_SOURCE
   ? readFileSync(process.env.FOCUSA_TEST_TOOLS_SOURCE, 'utf8') : undefined;
+// A paused loop or a live lease elsewhere is never a source of task assignment.
+{
+  const caller = { workstream: { root_scope: { scope_kind: 'project', root_path: '/project-b' }, continuity_id: 'b' } };
+  let attached = caller;
+  const record = { project_root: '/project-b', continuity_id: 'b', working_subpath_id: 'tree-b',
+    workpoint_id: 'wp-b', work_item_id: 'task-b', canonical: true, status: 'active' };
+  const body = { ...record, scope: { scope_status: 'verified' }, workpoint: record,
+    current_task: { work_item_id: 'foreign-task' } };
+  let response = body;
+  let switchDuringRead = false;
+  const infer = loadSourceSection('tools.ts', '  async function inferRootWorkItemId(',
+    '  pi.registerTool({', {
+      URLSearchParams, currentAttachmentKey: () => attached, getAttachmentRuntime: () => ({}),
+      verifiedResumeCheckout: () => ({ id: 'tree-b' }),
+      focusaFetchDetailed: async path => {
+        assert.equal(path, '/workpoint/current?project_root=%2Fproject-b&continuity_id=b&working_subpath_id=tree-b');
+        if (switchDuringRead) attached = { ...caller };
+        return { ok: true, body: response };
+      },
+    }, 'inferRootWorkItemId');
+  assert.equal(await infer(), 'task-b');
+  for (const change of [{ canonical: false }, { project_root: '/other' }, { continuity_id: 'other' },
+    { working_subpath_id: 'other' }, { workpoint_id: 'other' }, { status: 'superseded' }, { work_item_id: '' }]) {
+    response = { ...body, workpoint: { ...record, ...change } };
+    assert.equal(await infer(), null);
+  }
+  response = body;
+  switchDuringRead = true;
+  assert.equal(await infer(), null);
+}
 const now = Date.parse('2026-10-22T00:00:00Z');
 const leaseFromStatus = loadSourceSection('state.ts', 'const WORK_LOOP_STATUS_SCHEMA',
   '// ── HTTP helper', {}, 'currentWorkLoopWriterLease');
@@ -45,8 +75,6 @@ function control(lease, response = { ok: true, status: 200, body: { ok: true } }
     focusaFetchDetailed: async (path, options) => { requests.push({ path, options }); return response; },
     explainWorkLoopResult: () => response.ok ? 'accepted' : 'rejected',
     compactApiEcho: value => value,
-    workLoopLeases: new Map(), workLoopLeaseKey: () => 'verified-scope',
-    rememberWorkLoopLease: () => null,
   }, [], source);
   return { tool, requests };
 }

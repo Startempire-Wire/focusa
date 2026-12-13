@@ -6,8 +6,9 @@ const tools = readFileSync(fileURLToPath(new URL("../src/tools.ts", import.meta.
 const state = readFileSync(fileURLToPath(new URL("../src/state.ts", import.meta.url)), "utf8");
 const commands = readFileSync(fileURLToPath(new URL("../src/commands.ts", import.meta.url)), "utf8");
 const turns = readFileSync(fileURLToPath(new URL("../src/turns.ts", import.meta.url)), "utf8");
-assert.match(tools, /const workLoopLeases = new Map<string, WorkLoopWriterLease>/);
-assert.match(tools, /Number\.isSafeInteger\(fencingToken\)/);
+assert.doesNotMatch(tools, /workLoopLeases|firstBdReadyIdFromText/);
+assert.match(tools, /currentWorkLoopWriterLease\(status\.body, localWriterId\)/);
+assert.match(state, /Number\.isSafeInteger\(fencingToken\)/);
 assert.match(tools, /x-focusa-fencing-token/);
 assert.match(tools, /"x-scope-project-root": attachmentKey\.workstream\.root_scope\.root_path/);
 assert.match(tools, /"x-scope-continuity-id": attachmentKey\.workstream\.continuity_id/);

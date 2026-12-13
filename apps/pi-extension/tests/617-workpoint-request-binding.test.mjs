@@ -11,7 +11,7 @@ import { loadSourceSection } from './helpers/source-section-harness.mjs';
 
 const binding = loadPureTypeScript(new URL('../src/workpoint-request-binding.ts', import.meta.url));
 function compactionRequestFixture({ onPrepare, onVerify, legacy = false } = {}) {
-  const r = runtime();
+  let r = runtime();
   r.focusaAvailable = true; r.currentTier = 'normal';
   r.localDecisions = []; r.localConstraints = []; r.localFailures = [];
   const scope = () => ({ root_scope: { root_path: r.sessionCwd }, continuity_id: r.continuityId });
@@ -45,8 +45,8 @@ function compactionRequestFixture({ onPrepare, onVerify, legacy = false } = {}) 
   };
   const lifecycle = loadSourceSection('compaction.ts', 'type CompactionPrepareResult = {',
     'export function registerCompaction', dependencies,
-    '{prepareCompactionEpoch, runPostCompactionVerification, epoch: () => activeCompactionEpoch}');
-  return { r, sent, queued, ...lifecycle };
+    '{prepareCompactionEpoch, runPostCompactionVerification, epoch: () => compactionSlots.get(getAttachmentRuntime())?.epoch ?? null}');
+  return { r, sent, queued, ...lifecycle, select: next => { r = next; } };
 }
 
 test('actual prepare caller sends full late restrictions and source-turn identity', async () => {
@@ -92,6 +92,31 @@ for (const failure of ['none', 'digest-mismatch', 'changed-request', 'changed-sc
     } else { assert.equal(f.queued.length, 0); assert.equal(f.r.compactResumeDeliveryState, 'failed'); }
   });
 }
+
+test('#706: two attachments compact independently in one loaded extension', async () => {
+  const f = compactionRequestFixture();
+  const a = f.r;
+  const b = structuredClone(a);
+  b.sessionFrameKey = 'native-b'; b.continuityId = 'continuity-b';
+  b.currentAsk.text = 'B only';
+  await f.prepareCompactionEpoch({});
+  const first = f.epoch();
+  f.select(b);
+  assert.equal(f.epoch(), null);
+  await f.prepareCompactionEpoch({});
+  const second = f.epoch();
+  assert.equal(second.requestBinding.currentAsk, 'B only');
+  f.select(a);
+  assert.equal(f.epoch(), first);
+  await f.runPostCompactionVerification({}, {});
+  assert.equal(f.epoch(), null);
+  f.select(b);
+  assert.equal(f.epoch(), second);
+  await f.runPostCompactionVerification({}, {});
+  assert.equal(f.queued.length, 2);
+  assert.ok(!f.queued[0].includes('B only'));
+  assert.ok(f.queued[1].includes('B only'));
+});
 
 test('overlapping prepare replies cannot reactivate the superseded invocation', async () => {
   let releaseFirst, firstStarted, calls = 0;
@@ -315,6 +340,9 @@ function toolFixture(onFetch = () => {}, response = reply(), adoptionAllowed = t
       return { ok: transportOk, status: transportOk ? 200 : 500, body: response };
     },
     scopeRecoveryContext: () => null,
+    stampWorkpointPacketForCurrentPiSession: p => p,
+    timeoutPreservedText: () => 'lookup timed out',
+    compactFallbackPacket: p => p,
     summarizeWorkpointResponse: () => 'fixture response',
     explainWorkLoopResult: () => 'fixture transport failure',
     normalizeWorkpointResumePacketEnvelope: p => ({ ...p.resume_packet }),
@@ -452,6 +480,17 @@ test('1000 captured transitions reject obsolete replies without changing state',
   assert.deepEqual(r, before);
 });
 
+test('timed out resume leaves the saved assignment intact without substituting a new checkpoint', async () => {
+  const f = toolFixture(() => {}, {failure_class:'hot_path_timeout'},false,false);
+  const original = {mission:'private saved assignment', workpoint_id:'old'};
+  f.r.activeWorkpointPacket = original;
+  const result = await f.tool.execute('fixture-timeout', { continuity_id:'different' });
+  assert.equal(result.details.canonical,false);
+  assert.equal(result.details.fallback_packet.action_authority_for_current_ask,false);
+  assert.equal(f.r.activeWorkpointPacket,original);
+  assert.doesNotMatch(JSON.stringify(result),/private saved assignment|focusa_workpoint_checkpoint/);
+});
+
 test('local scope rejection overrides a positive response authority flag', async () => {
   const f = toolFixture(() => {}, reply(), false);
   const result = await f.tool.execute('fixture-call', {});
@@ -495,7 +534,7 @@ function captureInput(text) {
   return r;
 }
 
-function persistenceFixture(ask) {
+function persistenceFixture(ask, writer) {
   const anchors = [], writes = [];
   const r = {
     ...runtime(), currentAsk: ask, activeFrameTitle: 'fixture', activeFrameGoal: '',
@@ -514,10 +553,10 @@ function persistenceFixture(ask) {
     getLatestReportSummary: () => null, getTurnCount: () => 0, getTotalCompactions: () => 0,
     sanitizeFocusFailures: values => values, PROJECT_SWITCH_LEDGER_MAX_OBSERVATIONS: 6,
     focusaPost: () => {}, getFocusState: async () => ({}),
-    writeRecoverySidecar: (state, digest, revision) => {
+    writeRecoverySidecar: writer ?? ((state, digest, revision) => {
       writes.push({ state: structuredClone(state), digest, revision });
-      return { key: 'a'.repeat(64), bytes: Buffer.byteLength(JSON.stringify(state)) };
-    },
+      return { key: 'a'.repeat(64), bytes: Buffer.byteLength(JSON.stringify(state)), revision };
+    }),
   };
   const methods = loadSourceSection('state.ts', 'const MAX_PERSIST_LIST_ITEMS =',
     '// ── Estimate tokens from bytes', deps, '({ buildPersistedRecoveryState, persistState })');
@@ -581,13 +620,14 @@ function startupRecoveryFixture(data, fresh = null) {
   const setters = Object.fromEntries(['setLastProjectVerify', 'setLastProjectIdentity',
     'setLastProjectRootResolution', 'setLastTrajectoryClarity', 'setLatestReportSummary']
     .map(name => [name, () => order.push(name)]));
+  order.push('adopt');
+  if (!adopt(data, r.sessionFrameKey, r.sessionCwd)) return { r, order };
   loadSourceSection('session.ts', '        // §33.5 + §33.7: restore resumable session metadata',
     '        // Explicitly clear stale pollution', {
       ...setters, getAttachmentRuntime: () => r, d: data, ctx: { cwd: r.sessionCwd },
       eventSessionId: r.sessionFrameKey, selectedBindingRoot: r.sessionCwd, localBinding: {},
       setTurnCount: count => { r.turnCount = count; }, setTotalCompactions() {},
       seedCurrentAskFromPersistedState: (ctx, d) => { order.push('seed'); seed(ctx, d); },
-      adoptPersistedContinuityForSession: (...args) => { order.push('adopt'); adopt(...args); },
     }, 'undefined');
   return { r, order };
 }
@@ -599,7 +639,7 @@ function startupSavedState() {
     lastProjectIdentity: { project_root: r.sessionCwd },
     activeWorkpointPacket: { project_root: r.sessionCwd, continuity_id: r.continuityId,
       session_id: r.sessionFrameKey,
-      canonical: true, mission: 'specific saved task',
+      canonical: true, workpoint_id: 'saved', mission: 'specific saved task',
       action_authority_for_current_ask: true, matches_current_ask_scope: true,
       current_ask_scope: { action_authority_for_current_ask: true, matches_current_ask_scope: true } } };
 }
@@ -726,8 +766,27 @@ function writeExactSidecar(text, revision) {
   const sidecar = persistenceExports.writeRecoverySidecar(state, digest, revision);
   return { state, anchor: { schema: persistenceExports.COMPACTION_PERSISTENCE_ANCHOR_SCHEMA,
     projectRoot: state.projectRoot, sessionId: state.sessionId,
-    anchorRevision: revision, semanticDigest: digest, sidecarKey: sidecar.key } };
+    anchorRevision: sidecar.revision, semanticDigest: digest, sidecarKey: sidecar.key } };
 }
+
+test('restart publishes a readable first anchor above the retained generations', () => {
+  withRealSidecar(root => {
+    const old = [188, 189, 190].map(n => writeExactSidecar(`prior ${n}`, n).anchor);
+    for (const expected of [191, 192]) {
+      const text = `restart ${expected}`;
+      const f = persistenceFixture(exactAsk(text), persistenceExports.writeRecoverySidecar);
+      assert.equal(f.r.persistRevision, 0);
+      f.persistState();
+      const anchor = f.anchors.find(row => row.type === 'focusa-state').data;
+      assert.equal(anchor.anchorRevision, expected);
+      assert.equal(persistenceExports.loadPersistedRecoveryState(anchor).currentAsk.text, text);
+      assert.equal(persistenceExports.loadPersistedRecoveryState({ ...anchor, continuityId: 'foreign' }), null);
+      assert.equal(readdirSync(join(root, 'pi-session-state')).length, 3);
+    }
+    assert.equal(persistenceExports.loadPersistedRecoveryState(old[0]), null);
+    assert.equal(persistenceExports.loadPersistedRecoveryState(old[2]).currentAsk.text, 'prior 190');
+  });
+});
 
 test('real atomic sidecar round-trip restores the complete late exclusion', () => {
   withRealSidecar(() => {

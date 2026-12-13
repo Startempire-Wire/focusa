@@ -1,5 +1,5 @@
 import { diagnosticsStore } from '$lib/stores/diagnostics.svelte';
-import { getCurrentAuthToken } from '$lib/stores/pairing.svelte';
+import { clearCurrentAuthToken, getCurrentAuthToken, invalidatePairing, pairingGeneration, pairingStore } from '$lib/stores/pairing.svelte';
 import type { ScopeContext } from '$lib/projectContext.svelte';
 import type { SemanticPairActionRequest, SemanticPairStatus } from './types/focus-canvas';
 import { bindSpec138OperationPath, spec138Operation } from './generated/spec138-operations';
@@ -17,7 +17,7 @@ export interface SavedConnection {
 }
 
 export function normalizeApiUrl(url: string): string {
-  return url.trim().replace(/\/$/, '');
+  return url.trim().replace(/\/+$/, '');
 }
 
 export function loadSavedConnections(): SavedConnection[] {
@@ -158,9 +158,9 @@ export function getApiUrl(): string {
 }
 
 export function setApiUrl(url: string): void {
-  try {
-    localStorage.setItem('focusa_api_url', url);
-  } catch {}
+  const previous = normalizeApiUrl(getApiUrl());
+  localStorage.setItem('focusa_api_url', normalizeApiUrl(url));
+  if (normalizeApiUrl(getApiUrl()) !== previous) clearCurrentAuthToken();
 }
 
 export function summarizeError(error: unknown): string {
@@ -193,12 +193,16 @@ export function isDegraded(payload: any): boolean {
 
 export async function requestJson<T = any>(path: string, options: ApiRequestOptions = {}): Promise<T> {
   const { timeoutMs = 3000, method = 'GET', body, headers = {} } = options;
-  const base = getApiUrl();
+  const base = normalizeApiUrl(getApiUrl());
+  if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\')) throw new Error('Expected a daemon-relative path');
   const url = `${base}${path}`;
-  // V2: inject the device pairing token as Bearer from the in-memory
-  // currentAuthToken (Keychain-backed). The full token is NEVER mirrored to
-  // localStorage anymore. The api module is consumed by Svelte components
-  // that import { currentAuthToken } from the pairing store.
+  const explicitAuth = Object.entries(headers).some(([key, value]) => key.toLowerCase() === 'authorization' && value.trim());
+  // Recovery must remain reachable even when an old Keychain entry is locked or expired.
+  const publicRead = method === 'GET' && body === undefined &&
+    ['/v1/health', '/v1/license/status', '/v1/activation/status'].includes(path);
+  if (!explicitAuth && !publicRead) await pairingStore.bootstrapFromStorage();
+  if (base !== normalizeApiUrl(getApiUrl())) throw new Error('Connection changed');
+  const started = pairingGeneration();
   const mergedHeaders = { ...headers };
   if (body && typeof body === 'object' && !Array.isArray(body)) {
     const values = body as Record<string, unknown>;
@@ -207,28 +211,25 @@ export async function requestJson<T = any>(path: string, options: ApiRequestOpti
       mergedHeaders['Idempotency-Key'] = key.trim();
     }
   }
-  if (!mergedHeaders['Authorization'] && !mergedHeaders['authorization']) {
-    try {
-      const tok = getCurrentAuthToken();
-      if (tok && typeof tok === 'string' && tok.trim().length > 0) {
-        mergedHeaders['Authorization'] = `Bearer ${tok.trim()}`;
-      }
-    } catch {
-      /* ignore */
-    }
-  }
+  const token = explicitAuth ? null : getCurrentAuthToken(base);
+  if (!token && !explicitAuth && !publicRead) throw new Error('Pair this Mac with the selected daemon first');
+  if (token) mergedHeaders.Authorization = `Bearer ${token}`;
   try {
     const resp = await fetch(url, {
       method,
       headers: body === undefined ? mergedHeaders : { 'Content-Type': 'application/json', ...mergedHeaders },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
+      redirect: 'error',
     });
     const text = await resp.text();
+    if (base !== normalizeApiUrl(getApiUrl()) || started !== pairingGeneration() ||
+        (token && token !== getCurrentAuthToken(base))) throw new Error('Connection changed');
     let data: any = null;
     if (text) {
-      try { data = JSON.parse(text); } catch (error) {
-        diagnosticsStore.record({ area: 'api', phase: 'json_parse', error_class: 'json_parse', error, url, method, status: resp.status, body: text });
+      try { data = JSON.parse(text); } catch {
+        const error = new Error('Invalid daemon response');
+        diagnosticsStore.record({ area: 'api', phase: 'json_parse', error_class: 'json_parse', error, url: url.split('?')[0], method, status: resp.status });
         throw error;
       }
     }
@@ -246,29 +247,18 @@ export async function requestJson<T = any>(path: string, options: ApiRequestOpti
       (err as any).limit_bucket = errorBody?.limit_bucket || null;
       (err as any).recovery = errorBody?.recovery || null;
       (err as any).body = data;
-      diagnosticsStore.record({ area: 'api', phase: 'http_response', error: err, url, method, status: resp.status, body: data });
+      diagnosticsStore.record({ area: 'api', phase: 'http_response', error: new Error(`HTTP ${resp.status}`), url: url.split('?')[0], method, status: resp.status });
       // FOCUSA_FIX-1vfz/67ud: Handle 401 auth failures from daemon.
-      if (resp.status === 401) {
-        const fullClass = String(data?.failure_class || '');
+      const fullClass = String(data?.failure_class || errorBody?.code || data?.error || '').toLowerCase();
+      if (resp.status === 401 && token && ['pairing_revoked', 'token_expired'].includes(fullClass)
+          && invalidatePairing(base, started)) {
         if (fullClass === 'pairing_revoked') {
-          // Token was valid but the device was revoked on the daemon side.
-          // Clear the cached token so subsequent calls start unauthenticated.
-          try {
-            // @ts-ignore: clearCurrentAuthToken is exported from pairing store
-            const { clearCurrentAuthToken } = await import('$lib/stores/pairing.svelte');
-            if (typeof clearCurrentAuthToken === 'function') clearCurrentAuthToken();
-          } catch { /* best effort */ }
           // Surface a revocation notification to the operator.
           try {
             const { sendNotification } = await import('@tauri-apps/plugin-notification');
             if (typeof sendNotification === 'function') sendNotification({ title: 'Focusa: Pairing Revoked', body: `Your device was revoked from daemon at ${base}. Re-pair from Settings > Pairing.` });
           } catch { /* Tauri notify not available in web preview */ }
         } else if (fullClass === 'token_expired') {
-          // Token has expired; clear it and let the operator re-pair.
-          try {
-            const { clearCurrentAuthToken } = await import('$lib/stores/pairing.svelte');
-            if (typeof clearCurrentAuthToken === 'function') clearCurrentAuthToken();
-          } catch { /* best effort */ }
           try {
             const { sendNotification } = await import('@tauri-apps/plugin-notification');
             if (typeof sendNotification === 'function') sendNotification({ title: 'Focusa: Token Expired', body: 'Your device pairing token has expired. Re-pair from Settings > Pairing.' });
@@ -280,7 +270,7 @@ export async function requestJson<T = any>(path: string, options: ApiRequestOpti
     return data as T;
   } catch (error) {
     if (!(error as any)?.status) {
-      diagnosticsStore.record({ area: 'api', phase: 'fetch', error, url, method, context: { timeoutMs } });
+      diagnosticsStore.record({ area: 'api', phase: 'fetch', error: new Error('Daemon request failed'), url: url.split('?')[0], method, context: { timeoutMs } });
     }
     throw error;
   }

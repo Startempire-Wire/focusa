@@ -13,6 +13,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
 const KEYCHAIN_SERVICE: &str = "Focusa Menubar Device Token";
 const BRIDGE_CALLBACK_MAX_BODY: usize = 64 * 1024;
 
@@ -373,7 +374,7 @@ fn focusa_start_bridge_callback(
             // Set nonblocking so accept() returns WouldBlock instead of
             // blocking the thread when no connection is pending.
             if let Err(e) = listener.set_nonblocking(true) {
-                tracing::error!(nonce = %nonce, error = %e, "V2 P0: set_nonblocking(true) failed; aborting listener");
+                tracing::error!(error = %e, "V2 P0: set_nonblocking(true) failed; aborting listener");
                 if let Ok(mut listeners) = bridge_state.listeners_by_attachment.lock() {
                     listeners.remove(&BridgeAttachmentKey::from_nonce(&nonce));
                 }
@@ -395,7 +396,7 @@ fn focusa_start_bridge_callback(
                         std::thread::sleep(Duration::from_millis(50));
                     }
                     Err(e) => {
-                        tracing::error!(nonce = %nonce, error = %e, "V2 P0: listener.accept() failed; aborting");
+                        tracing::error!(error = %e, "V2 P0: listener.accept() failed; aborting");
                         break;
                     }
                 }
@@ -423,102 +424,106 @@ fn focusa_take_bridge_completion(
         .map_err(|_| "bridge completion store poisoned".to_string())
 }
 
+// Device IDs are daemon-local. Unqualified legacy entries cannot prove an issuer.
 #[cfg(target_os = "macos")]
-fn run_security(args: &[&str]) -> Result<String, String> {
-    let output = std::process::Command::new("security")
-        .args(args)
-        .output()
-        .map_err(|e| format!("failed to run security: {e}"))?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+fn pairing_account(
+    daemon_url: &str,
+    device_id: &str,
+    credential_id: &str,
+) -> Result<String, String> {
+    let url = tauri::Url::parse(daemon_url).map_err(|_| "invalid pairing daemon")?;
+    if !matches!(url.scheme(), "https" | "http")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != "/"
+        || device_id.trim().is_empty()
+        || credential_id.len() != 32
+        || !credential_id.bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        return Err("invalid pairing scope".into());
     }
+    Ok(format!(
+        "v3:{}:{}:{}:{}",
+        url.as_str().len(),
+        url,
+        credential_id,
+        device_id
+    ))
 }
 
 #[tauri::command]
-fn focusa_save_pairing_token(device_id: String, token: String) -> Result<(), String> {
+fn focusa_save_pairing_token(
+    daemon_url: String,
+    device_id: String,
+    credential_id: String,
+    token: String,
+) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        if device_id.trim().is_empty() || token.trim().is_empty() {
-            return Err("device_id and token are required".to_string());
+        let account = pairing_account(&daemon_url, &device_id, &credential_id)?;
+        if token.trim().is_empty() {
+            return Err("token is required".into());
         }
-        let _ = run_security(&[
-            "delete-generic-password",
-            "-s",
+        security_framework::passwords::set_generic_password(
             KEYCHAIN_SERVICE,
-            "-a",
-            device_id.as_str(),
-        ]);
-        run_security(&[
-            "add-generic-password",
-            "-U",
-            "-s",
-            KEYCHAIN_SERVICE,
-            "-a",
-            device_id.as_str(),
-            "-w",
-            token.as_str(),
-        ])?;
-        Ok(())
+            &account,
+            token.as_bytes(),
+        )
+        .map_err(|_| "Keychain save failed".to_string())
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (device_id, token);
+        let _ = (daemon_url, device_id, credential_id, token);
         Err("Focusa pairing token storage requires macOS Keychain".to_string())
     }
 }
 
 #[tauri::command]
-fn focusa_load_pairing_token(device_id: String) -> Result<String, String> {
+fn focusa_load_pairing_token(
+    daemon_url: String,
+    device_id: String,
+    credential_id: String,
+) -> Result<String, String> {
     #[cfg(target_os = "macos")]
     {
-        if device_id.trim().is_empty() {
-            return Err("device_id is required".to_string());
-        }
-        run_security(&[
-            "find-generic-password",
-            "-s",
-            KEYCHAIN_SERVICE,
-            "-a",
-            device_id.as_str(),
-            "-w",
-        ])
+        let account = pairing_account(&daemon_url, &device_id, &credential_id)?;
+        let bytes = security_framework::passwords::get_generic_password(KEYCHAIN_SERVICE, &account)
+            .map_err(|_| "Keychain read failed".to_string())?;
+        String::from_utf8(bytes).map_err(|_| "invalid Keychain entry".to_string())
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = device_id;
+        let _ = (daemon_url, device_id, credential_id);
         Err("Focusa pairing token storage requires macOS Keychain".to_string())
     }
 }
 
 #[tauri::command]
-fn focusa_clear_pairing_token(device_id: String) -> Result<(), String> {
+fn focusa_clear_pairing_token(
+    daemon_url: String,
+    device_id: String,
+    credential_id: String,
+) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        if device_id.trim().is_empty() {
-            return Err("device_id is required".to_string());
-        }
-        let _ = run_security(&[
-            "delete-generic-password",
-            "-s",
-            KEYCHAIN_SERVICE,
-            "-a",
-            device_id.as_str(),
-        ]);
-        Ok(())
+        let account = pairing_account(&daemon_url, &device_id, &credential_id)?;
+        security_framework::passwords::delete_generic_password(KEYCHAIN_SERVICE, &account)
+            .map_err(|_| "Keychain deletion failed".to_string())
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = device_id;
+        let _ = (daemon_url, device_id, credential_id);
         Err("Focusa pairing token storage requires macOS Keychain".to_string())
     }
 }
 
 use tauri::{
-    Manager, WindowEvent,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Manager, WindowEvent,
 };
 
 /// Result of a Bonjour / mDNS browse for `_focusa._tcp.local` services.

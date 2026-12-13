@@ -4,11 +4,11 @@
   "policy": "docs/contracts/spec152f-entitlement-policy.v1.yaml",
   "surface_group": "menubar",
   "baseline_source": "docs/contracts/spec152f-surface-reconciliation/menubar.v1.json",
-  "baseline_count": 85,
+  "baseline_count": 88,
   "classification_summary": {
     "navigation_display": 53,
     "recovery_account": 26,
-    "canonical_operation": 6
+    "canonical_operation": 9
   },
   "invariants": [
     "buttons never mint or reinterpret entitlement",
@@ -138,19 +138,19 @@
       "family": "account_recovery",
       "treatment": "always_available",
       "mutation_class": "mutation",
-      "route": "POST /v1/pairing/start"
+      "route": "POST /v1/device/pair/start"
     },
     "focusa.pairing.revoke": {
       "family": "account_recovery",
       "treatment": "always_available",
       "mutation_class": "mutation",
-      "route": "POST /v1/pairing/revoke"
+      "route": "POST /v1/device/pair/revoke"
     },
     "focusa.pairing.list": {
       "family": "account_recovery",
       "treatment": "always_available",
       "mutation_class": "read",
-      "route": "GET /v1/pairing/devices"
+      "route": "GET /v1/device/pair/list"
     },
     "focusa.connect.test": {
       "family": "account_recovery",
@@ -168,13 +168,25 @@
       "family": "account_recovery",
       "treatment": "stable_security_allowance",
       "mutation_class": "mutation",
-      "route": "POST /v1/update/install"
+      "route": "POST /v1/update/apply"
     },
     "focusa.debug.bundle.copy": {
       "family": "account_recovery",
       "treatment": "always_available",
       "mutation_class": "read",
       "route": "local_only"
+    },
+    "focusa.screenshot.settings.get": {
+      "family": "read_projection",
+      "treatment": "read_allowance",
+      "mutation_class": "read",
+      "route": "GET /api/screenshot/settings"
+    },
+    "focusa.screenshot.settings.put": {
+      "family": "base_focusa",
+      "treatment": "base_entitlement",
+      "mutation_class": "mutation",
+      "route": "PUT /api/screenshot/settings"
     },
     "focusa.connection.save": {
       "family": "account_recovery",
@@ -614,7 +626,7 @@
       "handler": "refreshDeviceList",
       "action_class": "recovery_account",
       "canonical_operation_id": "focusa.pairing.list",
-      "description": "Refresh paired device list via GET /v1/pairing/devices."
+      "description": "Refresh paired device list via GET /v1/device/pair/list."
     },
     {
       "baseline_id": "menubar:2dd1712381421b5b",
@@ -644,100 +656,127 @@
       "description": "Cancel semantic operation execute form; local UI."
     },
     {
-      "baseline_id": "menubar:84d43133f5f09c52",
+      "baseline_id": "menubar:1d89735b0eac4e85",
       "source": "apps/menubar/src/lib/components/Settings.svelte",
-      "line": 174,
+      "line": 237,
       "handler": "quickConnect",
       "action_class": "recovery_account",
       "canonical_operation_id": "focusa.connect.test",
       "description": "Quick-connect to a saved connection; probes health endpoint."
     },
     {
-      "baseline_id": "menubar:4e5ab485f4a615dc",
+      "baseline_id": "menubar:ed03c7a72497c5f7",
       "source": "apps/menubar/src/lib/components/Settings.svelte",
-      "line": 175,
-      "handler": "disconnectSaved",
+      "line": 238,
+      "handler": "disconnect",
       "action_class": "recovery_account",
       "canonical_operation_id": "focusa.connection.save",
       "description": "Forget a saved connection; local storage mutation."
     },
     {
-      "baseline_id": "menubar:8b282c78b2e975d3",
+      "baseline_id": "menubar:8bbfa66353b339df",
       "source": "apps/menubar/src/lib/components/Settings.svelte",
-      "line": 207,
+      "line": 270,
       "handler": "setRemote",
       "action_class": "navigation_display",
       "canonical_operation_id": null,
       "description": "Show remote URL input; local UI toggle."
     },
     {
-      "baseline_id": "menubar:3b2df8a3a8132036",
+      "baseline_id": "menubar:82d347280887b598",
       "source": "apps/menubar/src/lib/components/Settings.svelte",
-      "line": 208,
+      "line": 271,
       "handler": "setLocal",
       "action_class": "recovery_account",
       "canonical_operation_id": "focusa.connect.test",
       "description": "Set local URL and test connection; probes health endpoint."
     },
     {
-      "baseline_id": "menubar:ebb77096e1607239",
+      "baseline_id": "menubar:2acc711ccbdd7678",
       "source": "apps/menubar/src/lib/components/Settings.svelte",
-      "line": 220,
+      "line": 283,
       "handler": "confirmRemote",
       "action_class": "recovery_account",
       "canonical_operation_id": "focusa.connect.test",
       "description": "Confirm remote URL and test connection."
     },
     {
-      "baseline_id": "menubar:d1b10a6ca841f6ea",
+      "baseline_id": "menubar:2a432510dbe63841",
       "source": "apps/menubar/src/lib/components/Settings.svelte",
-      "line": 221,
-      "handler": "cancelRemoteInput",
+      "line": 284,
+      "handler": "showRemoteInput = false",
       "action_class": "navigation_display",
       "canonical_operation_id": null,
       "description": "Cancel remote URL input; local UI toggle."
     },
     {
-      "baseline_id": "menubar:6c28f586e697ecea",
+      "baseline_id": "menubar:cd775e6e7ac0f98c",
       "source": "apps/menubar/src/lib/components/Settings.svelte",
-      "line": 226,
+      "line": 289,
       "handler": "testConnection",
       "action_class": "recovery_account",
       "canonical_operation_id": "focusa.connect.test",
       "description": "Test the entered connection URL; probes health endpoint."
     },
     {
-      "baseline_id": "menubar:95c893fd343435da",
+      "baseline_id": "menubar:204166a1d2d61af5",
       "source": "apps/menubar/src/lib/components/Settings.svelte",
-      "line": 229,
-      "handler": "saveConnectionUrl",
+      "line": 292,
+      "handler": "save",
       "action_class": "recovery_account",
       "canonical_operation_id": "focusa.connection.save",
       "description": "Save the current connection URL to local storage."
     },
     {
-      "baseline_id": "menubar:ed03c7a72497c5f7",
+      "baseline_id": "menubar:a1050c74aa0de748",
       "source": "apps/menubar/src/lib/components/Settings.svelte",
-      "line": 238,
+      "line": 301,
       "handler": "copyConnectionError",
       "action_class": "navigation_display",
       "canonical_operation_id": null,
       "description": "Copy connection error diagnostics to clipboard."
     },
     {
-      "baseline_id": "menubar:bfb2c65210f86770",
+      "baseline_id": "menubar:2d99a08ac341b77d",
       "source": "apps/menubar/src/lib/components/Settings.svelte",
-      "line": 266,
-      "handler": "checkForUpdate",
-      "action_class": "recovery_account",
-      "canonical_operation_id": "focusa.update.check",
-      "description": "Check for signed update; reads update notifications."
+      "line": 311,
+      "handler": "loadEvidenceSettings",
+      "action_class": "canonical_operation",
+      "canonical_operation_id": "focusa.screenshot.settings.get",
+      "description": "Retry reading this daemon's effective evidence preferences."
     },
     {
-      "baseline_id": "menubar:8bbfa66353b339df",
+      "baseline_id": "menubar:57039e87f23db083",
       "source": "apps/menubar/src/lib/components/Settings.svelte",
-      "line": 270,
-      "handler": "installAndRelaunch",
+      "line": 319,
+      "handler": "saveEvidenceSettings",
+      "action_class": "canonical_operation",
+      "canonical_operation_id": "focusa.screenshot.settings.put",
+      "description": "Save evidence preferences using the loaded server revision."
+    },
+    {
+      "baseline_id": "menubar:cd26b7957547d5b5",
+      "source": "apps/menubar/src/lib/components/Settings.svelte",
+      "line": 320,
+      "handler": "loadEvidenceSettings",
+      "action_class": "canonical_operation",
+      "canonical_operation_id": "focusa.screenshot.settings.get",
+      "description": "Refresh effective preferences from the connected daemon."
+    },
+    {
+      "baseline_id": "menubar:55006c374c03a008",
+      "source": "apps/menubar/src/lib/components/Settings.svelte",
+      "line": 349,
+      "handler": "updateFocusa(false)",
+      "action_class": "recovery_account",
+      "canonical_operation_id": "focusa.update.check",
+      "description": "Check for signed app updates through the Tauri updater."
+    },
+    {
+      "baseline_id": "menubar:1373e44bfa1b2240",
+      "source": "apps/menubar/src/lib/components/Settings.svelte",
+      "line": 353,
+      "handler": "updateFocusa(true)",
       "action_class": "recovery_account",
       "canonical_operation_id": "focusa.update.install",
       "description": "Install signed update and relaunch; stable security allowance."

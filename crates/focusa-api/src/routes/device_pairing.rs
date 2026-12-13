@@ -81,7 +81,7 @@ use crate::server::AppState;
 use axum::{
     Json,
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Duration, Utc};
@@ -150,6 +150,10 @@ pub struct PairingState {
 }
 
 type SharedPairingState = Arc<RwLock<PairingState>>;
+
+#[cfg(test)]
+#[path = "device_pairing_delivery_tests.rs"]
+mod delivery_tests;
 
 pub fn router() -> axum::Router<Arc<AppState>> {
     axum::Router::new()
@@ -386,15 +390,13 @@ fn validate_mac_callback_url(url: &str, field: &str) -> Result<String, (StatusCo
     // https is only allowed for loopback (Tauri production); http for LAN.
     // Don't enforce this distinction since both work in dev — both schemes
     // are accepted; the host rule below is the actual gate.
-    let host_start = scheme_end + 3;
-    let rest = &trimmed[host_start..];
-    let host_part = rest
-        .split('/')
-        .next()
-        .unwrap_or("")
-        .split(':')
-        .next()
-        .unwrap_or("");
+    let parsed = reqwest::Url::parse(&trimmed).map_err(|_| {
+        rejection(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({"failure_class":"mac_callback_invalid"}),
+        )
+    })?;
+    let host_part = parsed.host_str().unwrap_or("");
     let host_ok =
         is_loopback_host(host_part) || is_private_ipv4(host_part) || is_tailscale_host(host_part);
     if !host_ok {
@@ -409,7 +411,15 @@ fn validate_mac_callback_url(url: &str, field: &str) -> Result<String, (StatusCo
         ));
     }
     // Must include the canonical path prefix.
-    if !trimmed.contains("/focusa-phone-bridge/") {
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !parsed
+            .path()
+            .strip_prefix("/focusa-phone-bridge/")
+            .is_some_and(|value| !value.is_empty() && !value.contains('/'))
+    {
         return Err(rejection(
             StatusCode::UNPROCESSABLE_ENTITY,
             json!({
@@ -608,16 +618,14 @@ fn connect_status_payload(session: &ConnectSession, status: String) -> Value {
         "connect_id": session.connect_id,
         "device_id": session.device_id,
         "mac_name": session.mac_name,
-        "mac_nonce": session.mac_nonce,
-        "mac_pubkey": session.mac_pubkey,
-        "mac_callback": session.mac_callback,
+        "mac_callback_present": session.mac_callback.is_some(),
         "server_url": session.server_url,
         "connect_url": format!("{}/connect/{}", session.server_url, session.connect_id),
         "scopes": session.scopes,
         "created_at": session.created_at,
         "expires_at": session.expires_at,
         "expired": expired,
-        "token": session.token,
+        "token": null,
         "next_tools": ["focusa_connect_room_status", "focusa_connect_room_approve"],
         "diagnostics": {
             "surface": "phone_bridge_flow",
@@ -632,48 +640,58 @@ fn connect_status_payload(session: &ConnectSession, status: String) -> Value {
     })
 }
 
-/// V2 P0.1: One-shot token-delivery logic. Called by BOTH the query-style
-/// `/v1/connect/status?connect_id=...` and the path-style
-/// `/v1/connect/room/{id}/status` endpoints. First delivery returns the
-/// token and flips `token_delivered=true`. Subsequent calls return
-/// `token_present=true` with `token=null` and `status=consumed` once the
-/// session has been completed. Without this, callers on either endpoint
-/// could re-poll the token indefinitely while the room is completed.
-fn one_shot_status_payload(session: &mut ConnectSession) -> (bool, Value) {
-    const TOKEN_DELIVERY_TTL_SECS: i64 = 60;
-    let now = Utc::now();
-    let expired = session.expires_at < now;
-    let token_visible = session.token.is_some()
-        && !session.token_delivered
-        && session
-            .delivered_at
-            .map(|t| (now - t).num_seconds() < TOKEN_DELIVERY_TTL_SECS)
-            .unwrap_or(true);
-    let mut token_to_return: Option<String> = None;
-    if token_visible {
-        token_to_return = session.token.clone();
-    }
-    if token_to_return.is_some() && !session.token_delivered {
-        session.token_delivered = true;
-        session.delivered_at = Some(now);
-    }
-    let status = if expired && session.token.is_none() {
-        "expired".to_string()
-    } else if session.token.is_some() && !token_visible {
-        "consumed".to_string()
-    } else {
-        session.status.clone()
+fn offer_nonce(headers: &HeaderMap) -> Option<&str> {
+    let all = headers.get_all("x-focusa-mac-nonce");
+    let mut values = all.iter();
+    let nonce = values.next()?.to_str().ok()?;
+    (!nonce.trim().is_empty() && values.next().is_none()).then_some(nonce)
+}
+
+fn pairing_storage_error(_: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
+    rejection(
+        StatusCode::SERVICE_UNAVAILABLE,
+        json!({"failure_class":"pairing_storage_unavailable"}),
+    )
+}
+
+// Neither a room ID nor the Mac's display name is proof of the offer. Both status
+// routes use the same durable claim even after restart or concurrent requests.
+fn one_shot_status_payload(
+    state: &AppState,
+    id: &str,
+    headers: &HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let absent = || {
+        rejection(
+            StatusCode::NOT_FOUND,
+            json!({"failure_class":"connect_room_not_found"}),
+        )
     };
-    let mut payload = connect_status_payload(session, status.clone());
-    // V2 P0.1: ensure token field is null when token was already delivered,
-    // regardless of which endpoint served the response.
-    if session.token.is_some() {
-        payload.as_object_mut().unwrap().insert(
-            "token".to_string(),
-            serde_json::Value::from(token_to_return),
-        );
+    let nonce = offer_nonce(headers).ok_or_else(absent)?;
+    let room = state
+        .persistence
+        .get_connect_session_full(id)
+        .map_err(pairing_storage_error)?
+        .filter(|room| room.mac_nonce == nonce)
+        .ok_or_else(absent)?;
+    let mut response = json!({"status":room.status, "room_id":id, "connect_id":id,
+        "device_id":room.device_id, "server_url":room.server_url, "expires_at":room.expires_at,
+        "token":null, "token_present":room.status == "completed" || room.status == "consumed"});
+    if room.status == "completed" {
+        if let Some(delivery) = state
+            .persistence
+            .take_connect_delivery(id, nonce)
+            .map_err(pairing_storage_error)?
+        {
+            response["token"] = json!(delivery.token);
+            response["mac_nonce"] = json!(nonce);
+            response["host"] = json!(delivery.issued_to);
+            response["token_expires_at"] = json!(delivery.expires_at);
+        } else {
+            response["status"] = json!("consumed");
+        }
     }
-    (expired, payload)
+    Ok(Json(response))
 }
 
 async fn connect_room_start(
@@ -795,140 +813,9 @@ async fn connect_room_start(
 async fn connect_room_status(
     State(state): State<Arc<AppState>>,
     Path(room_id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let pairing_state = shared_state();
-    // V2 P0.1: Path-style /v1/connect/room/{id}/status shares the
-    // one-shot token-delivery logic with /v1/connect/status?connect_id=.
-    // Both endpoints must enforce the same constraint: once a token has
-    // been delivered, subsequent polls get token_present=true with
-    // token=null and status=consumed. Without this, the Mac wizard
-    // (which polls the path-style endpoint) would receive the full token
-    // on every poll while the room is completed.
-    let mut s = pairing_state.write().await;
-    if let Some(session) = s.connect_sessions.get_mut(room_id.trim()) {
-        let (expired, payload) = one_shot_status_payload(session);
-        return Ok(Json(payload));
-    }
-    // V2: in-memory miss; fall back to the SQLite ledger. This is the
-    // restart-durability path: if the daemon restarted mid-pairing, the
-    // session may only exist in the ledger, not the in-memory map.
-    drop(s);
-    match pairing_store::get_session(&state, room_id.trim()) {
-        Ok(Some(p)) => {
-            // V2 P0 round 2: token delivery survives daemon restart
-            // for rooms where approve succeeded but the Mac hasn't
-            // polled yet. We rehydrate the session into memory,
-            // preserve one-shot semantics, and on first poll the
-            // token is delivered; on second poll it's gone.
-            //
-            // Steps:
-            //   1) Find the device_tokens row keyed by device_id.
-            //   2) Rehydrate a minimal ConnectSession into the
-            //      in-memory map, with token=Some(real_token).
-            //   3) Run one_shot_status_payload (which flips
-            //      token_delivered, hides the token after first
-            //      delivery, and returns consumed+null on second
-            //      call).
-            //
-            // This is bounded: the rehydrated session lives only
-            // until either (a) the Mac picks up the token via
-            // one_shot_status_payload, or (b) the room expires.
-            let status = p.status.clone();
-            let device_id_for_lookup = p.device_id.clone();
-            let persisted_token: Option<String> = state
-                .persistence
-                .get_device_token_by_device_id(&device_id_for_lookup)
-                .ok()
-                .flatten()
-                .map(|t| t.token);
-            if !status.is_empty() && status != "completed" {
-                // Room is still waiting (not yet approved); just
-                // surface the persisted view.
-                return Ok(Json(json!({
-                    "status": status,
-                    "room_id": room_id,
-                    "connect_id": room_id,
-                    "server_url": p.server_url,
-                    "mac_callback": p.mac_callback,
-                    "expires_at": p.expires_at,
-                    "expired": status == "expired",
-                    "diagnostics": {
-                        "surface": "phone_bridge_flow",
-                        "event": "room_rehydrated_from_ledger",
-                        "room_state": status.clone(),
-                        "next_step_hint": "Room was rehydrated from SQLite after daemon restart.",
-                    },
-                })));
-            }
-            if status == "completed" {
-                if let Some(token_str) = persisted_token {
-                    // Rehydrate into memory so one_shot_status_payload
-                    // can enforce the canonical contract.
-                    let mut s = pairing_state.write().await;
-                    let now = Utc::now();
-                    let created_at = chrono::DateTime::parse_from_rfc3339(&p.created_at)
-                        .map(|t| t.with_timezone(&Utc))
-                        .unwrap_or(now);
-                    let expires_at = chrono::DateTime::parse_from_rfc3339(&p.expires_at)
-                        .map(|t| t.with_timezone(&Utc))
-                        .unwrap_or(now + chrono::Duration::seconds(300));
-                    let rehydrated = ConnectSession {
-                        connect_id: room_id.trim().to_string(),
-                        device_id: p.device_id.clone(),
-                        mac_name: String::new(),
-                        mac_nonce: String::new(),
-                        mac_pubkey: None,
-                        mac_callback: p.mac_callback.clone(),
-                        server_url: p.server_url.clone(),
-                        scopes: p.scopes.clone(),
-                        created_at,
-                        expires_at,
-                        status: "completed".to_string(),
-                        token: Some(token_str.clone()),
-                        token_delivered: false,
-                        delivered_at: None,
-                        room_claim_secret: p.room_claim_secret.clone(),
-                    };
-                    s.connect_sessions
-                        .insert(room_id.trim().to_string(), rehydrated);
-                    drop(s);
-                    // Now run the canonical one-shot logic.
-                    let mut s = pairing_state.write().await;
-                    if let Some(session) = s.connect_sessions.get_mut(room_id.trim()) {
-                        let (_expired, payload) = one_shot_status_payload(session);
-                        // Persist token_delivered flag so subsequent
-                        // in-memory restart doesn't double-deliver.
-                        let delivered = session.token_delivered;
-                        let _ = delivered; // attached to session in memory
-                        return Ok(Json(payload));
-                    }
-                }
-            }
-            Ok(Json(json!({
-                "status": status,
-                "room_id": room_id,
-                "connect_id": room_id,
-                "server_url": p.server_url,
-                "mac_callback": p.mac_callback,
-                "expires_at": p.expires_at,
-                "expired": status == "expired",
-                "diagnostics": {
-                    "surface": "phone_bridge_flow",
-                    "event": "room_rehydrated_from_ledger",
-                    "room_state": status.clone(),
-                    "next_step_hint": "Room was rehydrated from SQLite after daemon restart.",
-                },
-            })))
-        }
-        _ => Err(rejection(
-            StatusCode::NOT_FOUND,
-            json!({
-                "status": "not_found",
-                "failure_class": "connect_room_not_found",
-                "room_id": room_id,
-            }),
-        )),
-    }
+    one_shot_status_payload(&state, room_id.trim(), &headers)
 }
 
 // GET /v1/connect/rooms[?status=waiting_for_mac]
@@ -950,6 +837,7 @@ const ROOMS_LIST_HARD_CAP: usize = 250;
 async fn connect_rooms_list(
     State(state): State<Arc<AppState>>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let filter = q.get("status").cloned().unwrap_or_default();
     let limit: usize = q
@@ -959,6 +847,19 @@ async fn connect_rooms_list(
         .min(ROOMS_LIST_HARD_CAP);
     let offset: usize = q.get("offset").and_then(|v| v.parse().ok()).unwrap_or(0);
 
+    if headers.contains_key("x-focusa-mac-nonce") {
+        let nonce = offer_nonce(&headers).ok_or_else(|| {
+            rejection(
+                StatusCode::BAD_REQUEST,
+                json!({"failure_class":"invalid_offer"}),
+            )
+        })?;
+        let rooms = state.persistence.connect_rooms_for_offer(nonce).map_err(pairing_storage_error)?
+            .into_iter().map(|(id, device, status)| json!({"room_id":id,"device_id":device,"status":status,"offer_matched":true})).collect::<Vec<_>>();
+        return Ok(Json(
+            json!({"status":"ok","rooms":rooms,"count":rooms.len()}),
+        ));
+    }
     let pairing_state = shared_state();
     let s = pairing_state.read().await;
     let now = Utc::now();
@@ -1093,16 +994,6 @@ struct PairCodeSnapshot {
     already_consumed: bool,
 }
 
-/// V2 P0 round-2: snapshot of a DeviceToken row used by pair_status
-/// (device_id-keyed branch) to release the immutable lock before
-/// mutating the consumed_codes set.
-#[derive(Debug, Clone)]
-struct DeviceTokenSnapshot {
-    token: String,
-    scopes: Vec<String>,
-    issued_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
-}
 fn bind_mac_offer_to_room_fields(
     rid: &str,
     mac_name: String,
@@ -1161,8 +1052,6 @@ fn reject_nonce_mismatch(
     if !existing_nonce.trim().is_empty() && existing_nonce != candidate_nonce {
         tracing::warn!(
             room_id = %rid,
-            existing_nonce = %existing_nonce,
-            attempted_nonce = %candidate_nonce,
             "V2 P0: mac_nonce mismatch on /mac-offer or /join; rejecting"
         );
         return Err(rejection(
@@ -1243,7 +1132,6 @@ fn strict_put_session_with_rollback(
 fn strict_consume_code(state: &AppState, code: &str) -> Result<(), (StatusCode, Json<Value>)> {
     if let Err(e) = pairing_store::consume_code(state, code) {
         tracing::error!(
-            code = %code,
             error = %e,
             "V2 P0 strict persistence: consume_code failed"
         );
@@ -1261,6 +1149,7 @@ fn strict_consume_code(state: &AppState, code: &str) -> Result<(), (StatusCode, 
 }
 
 async fn connect_room_mac_offer(
+    State(state): State<Arc<AppState>>,
     Path(room_id): Path<String>,
     Json(body): Json<ConnectRoomMacOfferRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
@@ -1366,9 +1255,17 @@ async fn connect_room_mac_offer(
     // mac_callback was already validated and normalized by
     // bind_mac_offer_to_room_fields; just bind it on the session.
     updated.mac_callback = mac_callback;
-    if let Some(scopes) = body.scopes {
-        updated.scopes = scopes;
+    if body
+        .scopes
+        .as_ref()
+        .is_some_and(|scopes| scopes != &updated.scopes)
+    {
+        return Err(rejection(
+            StatusCode::FORBIDDEN,
+            json!({"failure_class":"room_grants_mismatch"}),
+        ));
     }
+    persist_offer(&state, &updated)?;
     updated.status = "mac_seen".to_string();
     s.connect_sessions
         .insert(updated.connect_id.clone(), updated.clone());
@@ -1383,6 +1280,26 @@ async fn connect_room_mac_offer(
         &updated,
         updated.status.clone(),
     )))
+}
+
+fn persist_offer(state: &AppState, room: &ConnectSession) -> Result<(), (StatusCode, Json<Value>)> {
+    if room.token.is_some() || room.mac_nonce.trim().is_empty() {
+        return Err(rejection(
+            StatusCode::CONFLICT,
+            json!({"failure_class":"offer_unavailable"}),
+        ));
+    }
+    state
+        .persistence
+        .bind_connect_offer(
+            &room.connect_id,
+            &room.device_id,
+            &room.mac_name,
+            &room.mac_nonce,
+            room.mac_pubkey.as_deref(),
+            room.mac_callback.as_deref(),
+        )
+        .map_err(pairing_storage_error)
 }
 
 async fn connect_room_approve(
@@ -1522,25 +1439,11 @@ async fn connect_start(
 }
 
 async fn connect_status(
+    State(state): State<Arc<AppState>>,
     axum::extract::Query(query): axum::extract::Query<ConnectStatusRequest>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let pairing_state = shared_state();
-    let mut s = pairing_state.write().await;
-    let connect_id = query.connect_id.trim();
-    let Some(session) = s.connect_sessions.get_mut(connect_id) else {
-        return Err(rejection(
-            StatusCode::NOT_FOUND,
-            json!({
-                "status": "not_found",
-                "failure_class": "connect_session_not_found",
-                "connect_id": connect_id,
-            }),
-        ));
-    };
-    // V2 P0.1: shared one-shot helper used by both query-style and
-    // path-style status endpoints. See one_shot_status_payload().
-    let (_expired, payload) = one_shot_status_payload(session);
-    Ok(Json(payload))
+    one_shot_status_payload(&state, query.connect_id.trim(), &headers)
 }
 
 async fn connect_approve(
@@ -1573,10 +1476,6 @@ async fn connect_approve(
 
     let now = Utc::now();
     let pairing_state = shared_state();
-    // V2 callback fast path: capture token + expiry minted inside the
-    // inner block so the server-side POST can use them.
-    let mut callback_token: Option<String> = None;
-    let mut callback_token_expires: Option<chrono::DateTime<chrono::Utc>> = None;
     let completed = {
         let mut s = pairing_state.write().await;
         let Some(existing) = s.connect_sessions.get(&connect_id).cloned() else {
@@ -1619,11 +1518,6 @@ async fn connect_approve(
         } else {
             let token = generate_token();
             let token_expires = now + Duration::seconds(TOKEN_TTL_SECS);
-            // Capture for outer-scope callback dispatch below. We move
-            // these values OUT of the inner block so the mac_callback
-            // POST can include the actual token + its expiry.
-            callback_token = Some(token.clone());
-            callback_token_expires = Some(token_expires);
             let device_token = DeviceToken {
                 token: token.clone(),
                 device_id: existing.device_id.clone(),
@@ -1634,26 +1528,7 @@ async fn connect_approve(
                 issued_to: host.clone(),
             };
             s.tokens.insert(token.clone(), device_token.clone());
-            // V2 Invariant 6: server-side uniqueness for (mac_name, host).
-            // The menubar identifies a device by (mac_name, host). Re-pair
-            // of the same Mac against the same VPS must supersede the old
-            // token, not stack on top of it. We revoke any prior active
-            // token for that (mac_name, host) tuple, which catches
-            // re-pair across fresh device_id generations. The
-            // (device_id, host) revoke below is the inner-loop guard for
-            // duplicate /join retries within the same device_id.
-            let revoked_by_mac = state
-                .persistence
-                .revoke_active_tokens_for_mac_host(&existing.mac_name, &host)
-                .unwrap_or(0);
-            if revoked_by_mac > 0 {
-                tracing::info!(
-                    mac_name = %existing.mac_name,
-                    host = %host,
-                    revoked_count = revoked_by_mac,
-                    "V2: revoked prior active tokens for (mac_name, host) before minting new one"
-                );
-            }
+            // A display name is not authority to revoke a different device.
             let revoked = state
                 .persistence
                 .revoke_active_token_for_device_host(&device_token.device_id, &host)
@@ -1701,41 +1576,13 @@ async fn connect_approve(
             let mut updated = existing;
             updated.status = "completed".to_string();
             updated.token = Some(token.clone());
-            s.connect_sessions
-                .insert(connect_id.clone(), updated.clone());
-            // V2: Persist status flip to SQLite so a daemon restart mid-approval
-            // still sees the room as completed. The in-memory map is the hot
-            // path; the ledger is the source of truth on restart.
-            // V2 P0.4: complete_connect_session is a trust-critical
-            // transition. A failure here means a daemon restart would
-            // rehydrate the room as in-flight (the ledger still says
-            // waiting_for_mac/mac_seen), and the user would see a
-            // stale, never-completed room. Block the response and roll
-            // back in-memory + revoke any token we just persisted.
-            if let Err(e) = state.persistence.complete_connect_session(&connect_id) {
-                tracing::error!(
-                    connect_id = %connect_id,
-                    error = %e,
-                    "V2 P0.4: complete_connect_session failed; rolling back and blocking response"
-                );
-                s.tokens.remove(&token);
-                let _ = state
-                    .persistence
-                    .revoke_device_tokens_by_device(&device_token.device_id);
-                return Err(rejection(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    json!({
-                        "status": "blocked",
-                        "failure_class": "storage_unwritable",
-                        "message": format!("complete_connect_session failed: {}", e),
-                        "connect_id": connect_id,
-                    }),
-                ));
-            }
-            // Persist the token too so a /status poll after restart can
-            // deliver it without re-approval. Same trust-critical
-            // treatment: block on failure.
-            if let Err(e) = pairing_store::complete_session(&state, &connect_id) {
+            if let Err(e) = pairing_store::complete_session(
+                &state,
+                &connect_id,
+                &updated.device_id,
+                &updated.mac_nonce,
+                now,
+            ) {
                 tracing::error!(
                     connect_id = %connect_id,
                     error = %e,
@@ -1755,6 +1602,8 @@ async fn connect_approve(
                     }),
                 ));
             }
+            s.connect_sessions
+                .insert(connect_id.clone(), updated.clone());
             updated
         }
     };
@@ -1796,32 +1645,45 @@ async fn connect_approve(
     // the completed device token directly to it after minting. The Mac
     // stores the token in Keychain without polling /status.
     //
-    // The callback is best-effort. If the Mac's listener is unreachable
-    // (e.g. ephemeral port closed, LAN address rotated), the Mac falls
-    // back to polling /status which still works via Phase-1.
-    let callback_dispatched = if let Some(cb_url) = completed.mac_callback.as_ref() {
-        if let (Some(token), Some(expires_at)) = (
-            callback_token.as_ref().or(completed.token.as_ref()),
-            callback_token_expires,
-        ) {
-            dispatch_mac_callback(
-                cb_url,
-                &completed.connect_id,
-                &completed.device_id,
-                &completed.mac_name,
-                &completed.mac_nonce,
-                token,
-                expires_at,
-                &completed.server_url,
-                &host,
-            )
-            .await
-        } else {
-            tracing::warn!(
-                connect_id = %completed.connect_id,
-                "V2 callback skipped: token not minted (should be impossible here)"
-            );
-            false
+    // A callback and a poll may race. Claim before sending and never replay an
+    // ambiguous delivery (timeout, HTTP failure, or dropped acknowledgement).
+    let callback_dispatched = if let Some(cb_url) = completed.mac_callback.as_ref()
+        && let Some(delivery) = state
+            .persistence
+            .take_connect_delivery(&completed.connect_id, &completed.mac_nonce)
+            .map_err(pairing_storage_error)?
+    {
+        match dispatch_mac_callback(
+            cb_url,
+            &completed.connect_id,
+            &completed.device_id,
+            &completed.mac_name,
+            &completed.mac_nonce,
+            &delivery.token,
+            delivery.expires_at,
+            &completed.server_url,
+            &delivery.issued_to,
+        )
+        .await
+        {
+            CallbackResult::Delivered => true,
+            CallbackResult::Unsent => {
+                state
+                    .persistence
+                    .release_unsent_callback(
+                        &completed.connect_id,
+                        &completed.mac_nonce,
+                        delivery.issued_at,
+                    )
+                    .map_err(pairing_storage_error)?;
+                false
+            }
+            CallbackResult::Unconfirmed => {
+                return Err(rejection(
+                    StatusCode::BAD_GATEWAY,
+                    json!({"status":"delivery_unconfirmed","failure_class":"callback_unconfirmed","retry_safe":false}),
+                ));
+            }
         }
     } else {
         false
@@ -1863,6 +1725,12 @@ async fn connect_approve(
     })))
 }
 
+enum CallbackResult {
+    Delivered,
+    Unsent,
+    Unconfirmed,
+}
+
 /// V2: best-effort POST of the completed device token to the Mac's
 /// ephemeral callback URL. Returns true on HTTP 2xx, false otherwise.
 /// The Mac is expected to receive this payload and store the token in
@@ -1880,7 +1748,7 @@ async fn dispatch_mac_callback(
     token_expires_at: chrono::DateTime<chrono::Utc>,
     server_url: &str,
     host: &str,
-) -> bool {
+) -> CallbackResult {
     // V2 P1 (round 2): include mac_nonce in the payload so the Tauri
     // bridge handler can verify path nonce == payload.mac_nonce. Without
     // this, a same-LAN caller who learned the callback URL (which
@@ -1900,41 +1768,25 @@ async fn dispatch_mac_callback(
     });
     let client = match reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
     {
         Ok(c) => c,
         Err(e) => {
             tracing::warn!(error = %e, "V2 callback: reqwest client build failed");
-            return false;
+            return CallbackResult::Unsent;
         }
     };
     match client.post(url).json(&payload).send().await {
         Ok(resp) if resp.status().is_success() => {
             tracing::info!(
-                url = %url,
                 connect_id = %connect_id,
                 "V2 callback dispatched: mac_completion_payload delivered"
             );
-            true
+            CallbackResult::Delivered
         }
-        Ok(resp) => {
-            tracing::warn!(
-                url = %url,
-                connect_id = %connect_id,
-                status = %resp.status(),
-                "V2 callback dispatch returned non-2xx; Mac must fall back to /status poll"
-            );
-            false
-        }
-        Err(e) => {
-            tracing::warn!(
-                url = %url,
-                connect_id = %connect_id,
-                error = %e,
-                "V2 callback dispatch failed (network/timeout); Mac must fall back to /status poll"
-            );
-            false
-        }
+        Err(error) if error.is_connect() => CallbackResult::Unsent,
+        _ => CallbackResult::Unconfirmed,
     }
 }
 
@@ -1995,7 +1847,6 @@ async fn pair_start(
         &expires.to_rfc3339(),
     ) {
         tracing::error!(
-            code = %code,
             device_id = %device_id,
             error = %e,
             "V2 P0.4: pair_start put_code failed; not inserting in-memory; blocking response"
@@ -2048,6 +1899,7 @@ async fn pair_start(
 #[derive(Debug, Deserialize)]
 pub struct PairCompleteRequest {
     pub code: String,
+    pub device_id: Option<String>,
     pub host: Option<String>,
     pub operator_id: Option<String>,
     pub completed_by: Option<String>,
@@ -2153,7 +2005,15 @@ async fn pair_complete(
     // Look up the pending pair; reject if missing, expired, or already completed.
     let (pair, token, token_expires, device_token) = {
         let mut s = pairing_state.write().await;
-        let p = s.pending.get(&code).cloned();
+        let p = s
+            .pending
+            .get(&code)
+            .filter(|pair| {
+                body.device_id
+                    .as_ref()
+                    .is_none_or(|id| id == &pair.device_id)
+            })
+            .cloned();
         if let Some(p) = p {
             if p.expires_at < now {
                 s.pending.remove(&code);
@@ -2243,9 +2103,7 @@ async fn pair_complete(
     if let Err((status, payload)) = strict_consume_code(&state, &code) {
         if let Err(revoke_err) = state.persistence.revoke_device_token(&token) {
             tracing::error!(
-                code = %code,
                 device_id = %device_token.device_id,
-                token = %token,
                 error = %revoke_err,
                 "legacy pair_complete cleanup failed after consume_code error"
             );
@@ -2259,6 +2117,7 @@ async fn pair_complete(
         s.pending.insert(code.clone(), pair.clone());
     }
 
+    let helper = completed_by == "qr-helper-page" || body.device_id.is_some();
     let completion = DevicePairCompletion {
         code: code.clone(),
         device_id: pair.device_id.clone(),
@@ -2296,14 +2155,14 @@ async fn pair_complete(
         "status": "completed",
         "canonical": false,
         "advisory": true,
-        "delivery_class": "legacy_token_delivery",
+        "delivery_class": if helper { "mac_poll_only" } else { "legacy_token_delivery" },
         "code": code,
         "device_id": pair.device_id,
         "device_name": pair.device_name,
         "platform": pair.platform,
         "host": host,
         "scopes": pair.scopes,
-        "token": token,
+        "token": (!helper).then_some(&token),
         "token_expires_at": now + Duration::seconds(TOKEN_TTL_SECS),
         "token_ttl_secs": TOKEN_TTL_SECS,
         "operator_handoff": {
@@ -2312,7 +2171,7 @@ async fn pair_complete(
         },
         "next_tools": ["focusa_device_pair_status", "focusa_device_pair_list"],
         "rehydrate_id": pair.device_id,
-        "_completion": completion,
+        "_completion": (!helper).then_some(completion),
         "_record": record,
     })))
 }
@@ -2368,13 +2227,13 @@ async fn pair_status(
             });
         if let Some(snap) = pair_snapshot {
             let now = Utc::now();
-            let expired = snap.expires_at < now;
-            // Look up the token (clone it out, no borrow held).
-            let token: Option<String> = if snap.status == "Completed" && !snap.already_consumed {
-                s.tokens
-                    .iter()
-                    .find(|(_, t)| t.device_id == snap.device_id)
-                    .map(|(_, t)| t.token.clone())
+            let expired = snap.expires_at <= now;
+            let delivery = if !expired && snap.status == "Completed" && !snap.already_consumed {
+                let mut matches = s
+                    .tokens
+                    .values()
+                    .filter(|t| t.device_id == snap.device_id && t.expires_at > now);
+                matches.next().filter(|_| matches.next().is_none()).cloned()
             } else {
                 None
             };
@@ -2385,13 +2244,8 @@ async fn pair_status(
             } else {
                 snap.status.to_lowercase()
             };
-            if token.is_some() {
+            if delivery.is_some() {
                 s.consumed_pair_codes.insert(snap.code.clone());
-                tracing::info!(
-                    code = %snap.code,
-                    device_id = %snap.device_id,
-                    "V2 P0: pair_status one-shot token delivery (legacy route)"
-                );
             }
             return Ok(Json(json!({
                 "status": status_str,
@@ -2402,8 +2256,10 @@ async fn pair_status(
                 "scopes": snap.scopes,
                 "expires_at": snap.expires_at,
                 "expired": expired,
-                "token": token,
-                "token_present": snap.status == "Completed",
+                "token": delivery.as_ref().map(|t| &t.token),
+                "token_expires_at": delivery.as_ref().map(|t| t.expires_at),
+                "host": delivery.as_ref().map(|t| &t.issued_to),
+                "token_present": delivery.is_some(),
                 "one_shot_consumed": snap.already_consumed,
                 "next_tools": ["focusa_device_pair_list"],
                 "rehydrate_id": snap.device_id,
@@ -2420,48 +2276,9 @@ async fn pair_status(
     }
     if let Some(device_id) = query.device_id.as_deref() {
         let now = Utc::now();
-        // V2 P0: device_id-keyed lookup should also be one-shot. Use a
-        // synthetic "device:<id>" key for the consumed set.
-        let consume_key = format!("device:{}", device_id);
-        let already_consumed = s.consumed_pair_codes.contains(&consume_key);
-        // First, clone the token out from under the immutable borrow so we
-        // can later acquire a mutable borrow on `s`.
-        let token_snapshot: Option<DeviceTokenSnapshot> = s
-            .tokens
-            .values()
-            .find(|t| t.device_id == device_id)
-            .map(|t| DeviceTokenSnapshot {
-                token: t.token.clone(),
-                scopes: t.scopes.clone(),
-                issued_at: t.issued_at,
-                expires_at: t.expires_at,
-            });
-        if let Some(snap) = token_snapshot {
-            let response_token = if !already_consumed {
-                s.consumed_pair_codes.insert(consume_key);
-                tracing::info!(
-                    device_id = %device_id,
-                    "V2 P0: pair_status one-shot token delivery via device_id (legacy route)"
-                );
-                Some(snap.token)
-            } else {
-                None
-            };
-            return Ok(Json(json!({
-                "status": if already_consumed { "consumed" } else { "completed" },
-                "device_id": device_id,
-                "token": response_token,
-                "token_present": true,
-                "one_shot_consumed": already_consumed,
-                "scopes": snap.scopes,
-                "issued_at": snap.issued_at,
-                "expires_at": snap.expires_at,
-                "expired": snap.expires_at < now,
-                "next_tools": ["focusa_device_pair_list"],
-                "rehydrate_id": device_id,
-            })));
-        }
-        if let Some((code, pair)) = s.pending.iter().find(|(_, p)| p.device_id == device_id) {
+        // The helper page observes legacy pairing progress only. A device ID
+        // is neither a delivery claim nor permission to read a pending code.
+        if let Some(pair) = s.pending.values().find(|p| p.device_id == device_id) {
             let expired = pair.expires_at < now;
             let status_str = if expired {
                 "expired".to_string()
@@ -2470,7 +2287,7 @@ async fn pair_status(
             };
             return Ok(Json(json!({
                 "status": status_str,
-                "code": code,
+                "token": null,
                 "device_id": pair.device_id,
                 "device_name": pair.device_name,
                 "platform": pair.platform,
@@ -2844,7 +2661,7 @@ fn connect_mediator_html() -> String {
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.message || payload.failure_class || 'Mac offer rejected');
-      lastOffer = payload;
+      lastOffer = body;
       deviceName.textContent = payload.mac_name || body.mac_name;
       deviceMeta.textContent = `${serverUrl} · room ${roomId.slice(0, 8)}`;
       deviceBox.style.display = 'block';
@@ -3074,8 +2891,8 @@ fn pwa_helper_html(device_id: &str) -> String {
 <body>
   <div class="card">
     <h1>Focusa Device Pairing</h1>
-    <p>This page stands between your Focusa server and your Mac. Tap once to join their hands.</p>
-    <div class="code" id="code">—</div>
+    <label for="code">Enter the pairing code shown on your Mac</label>
+    <input class="code" id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="32" />
     <div><span class="status pending" id="status">Pending</span></div>
     <button id="completeBtn" disabled>Complete pairing</button>
     <details>
@@ -3092,27 +2909,25 @@ fn pwa_helper_html(device_id: &str) -> String {
     const hintEl = document.getElementById('hint');
     const completeBtn = document.getElementById('completeBtn');
     let pollCount = 0;
-    let currentCode = '';
+    codeEl.addEventListener('input', () => {{
+      completeBtn.disabled = !codeEl.value.trim() || codeEl.disabled;
+    }});
 
-    function setState(state, code) {{
+    function setState(state) {{
       statusEl.className = 'status ' + state;
       statusEl.textContent = state.charAt(0).toUpperCase() + state.slice(1);
       if (state === 'pending') {{
-        if (code) {{
-          currentCode = code;
-          codeEl.textContent = code;
-          cmdEl.textContent = 'focusa device pair-complete ' + code;
-          completeBtn.disabled = false;
-        }}
-        hintEl.textContent = 'Tap Complete pairing to approve this Mac on the server.';
+        hintEl.textContent = 'Use the code from this Mac, then tap Complete pairing.';
       }} else if (state === 'completed') {{
-        codeEl.textContent = '✓ paired';
-        cmdEl.textContent = 'The Mac app received the token. Return to your Mac.';
+        codeEl.value = '';
+        codeEl.disabled = true;
+        cmdEl.textContent = 'Approved. Return to your Mac to confirm delivery.';
         completeBtn.disabled = true;
         completeBtn.textContent = 'Paired';
         hintEl.textContent = 'You can close this page.';
       }} else if (state === 'expired') {{
-        codeEl.textContent = '✗ expired';
+        codeEl.value = '';
+        codeEl.disabled = true;
         cmdEl.textContent = 'Generate a new code on your Mac.';
         completeBtn.disabled = true;
         completeBtn.textContent = 'Expired';
@@ -3130,7 +2945,7 @@ fn pwa_helper_html(device_id: &str) -> String {
         }}
         const d = await r.json();
         const status = d.status || d.details?.status;
-        if (status === 'completed' || d.token) {{
+        if (status === 'completed') {{
           setState('completed');
           return;
         }}
@@ -3138,23 +2953,23 @@ fn pwa_helper_html(device_id: &str) -> String {
           setState('expired');
           return;
         }}
-        // Pending — extract code from response if present
-        const code = d.code || d.details?.code;
-        setState('pending', code);
+        setState('pending');
       }} catch (e) {{
         hintEl.textContent = 'Network error. Retrying…';
       }}
     }}
 
     completeBtn.addEventListener('click', async () => {{
-      if (!currentCode) return;
+      const currentCode = codeEl.value.trim();
+      if (!currentCode || codeEl.disabled) return;
       completeBtn.disabled = true;
       completeBtn.textContent = 'Completing…';
       try {{
         const r = await fetch('/v1/device/pair/complete', {{
           method: 'POST',
           headers: {{ 'content-type': 'application/json' }},
-          body: JSON.stringify({{ code: currentCode, host: location.host, completed_by: 'qr-helper-page' }})
+          redirect: 'error',
+          body: JSON.stringify({{ device_id: DEVICE_ID, code: currentCode, host: location.host, completed_by: 'qr-helper-page' }})
         }});
         if (!r.ok) throw new Error('HTTP ' + r.status);
         setState('completed');
@@ -3679,32 +3494,16 @@ async fn connect_room_join(
         // V2 P0: nonce mismatch protection (shared with /mac-offer).
         reject_nonce_mismatch(&rid, &session.mac_nonce, &mac_nonce)?;
 
-        session.mac_name = mac_name.clone();
-        session.mac_nonce = mac_nonce.clone();
-        session.mac_pubkey = mac_pubkey.clone();
-        session.mac_callback = mac_callback.clone();
-        if session.status == "waiting_for_mac" {
-            session.status = "mac_seen".to_string();
-        }
-        session.clone()
+        let mut update = session.clone();
+        update.mac_name = mac_name.clone();
+        update.mac_nonce = mac_nonce;
+        update.mac_pubkey = mac_pubkey;
+        update.mac_callback = mac_callback;
+        persist_offer(&state, &update)?;
+        update.status = "mac_seen".to_string();
+        *session = update.clone();
+        update
     };
-    // V2 P0: strict persistence — roll back the in-memory mac binding if
-    // put_session fails. The mac_nonce/callback/payload must survive
-    // daemon restart; losing it would cause the mac_callback fast path
-    // to fail silently after restart.
-    strict_put_session_with_rollback(
-        &state,
-        &rid,
-        &updated_session.device_id,
-        Some(&mac_nonce),
-        mac_pubkey.as_deref(),
-        mac_callback.as_deref(),
-        &updated_session.server_url,
-        &updated_session.scopes,
-        &updated_session.created_at.to_rfc3339(),
-        &updated_session.expires_at.to_rfc3339(),
-        Some(&updated_session.room_claim_secret),
-    )?;
 
     tracing::info!(
         room_id = %rid,

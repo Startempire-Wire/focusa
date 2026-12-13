@@ -6,7 +6,7 @@
  * against the menubar surface reconciliation baseline (docs/contracts/spec152f-surface-reconciliation/menubar.v1.json).
  *
  * Acceptance criteria:
- *   85/85 baseline actions are mapped
+ *   every baseline action is mapped exactly once
  *   buttons never mint or reinterpret entitlement
  *   protected denial remains actionable
  *
@@ -54,17 +54,26 @@ console.log('=== Schema validation ===');
 assert(actionMap.schema === 'focusa.spec152f.menubar_action_map.v1', 'Action map schema is correct');
 assert(actionMap.surface_group === 'menubar', 'Action map surface_group is menubar');
 assert(Array.isArray(actionMap.actions), 'Action map has actions array');
-assert(actionMap.actions.length === 85, `Action map has 85 actions (got ${actionMap.actions.length})`);
-assert(actionMap.baseline_count === 85, 'Baseline count is 85');
+assert(actionMap.actions.length === baseline.row_count, 'Action map covers the entire baseline');
+assert(actionMap.baseline_count === baseline.row_count, 'Baseline count matches the generated inventory');
 assert(baseline.schema === 'focusa.spec152f.surface_reconciliation_shard.v1', 'Baseline schema is correct');
-assert(baseline.row_count === 85, `Baseline has 85 rows (got ${baseline.row_count})`);
+assert(baseline.row_count === 88, `Expected 88 reviewed controls, got ${baseline.row_count}`);
 assert(Array.isArray(baseline.rows), 'Baseline has rows array');
-assert(baseline.rows.length === 85, `Baseline rows count is 85 (got ${baseline.rows.length})`);
+assert(baseline.rows.length === baseline.row_count, 'Baseline count matches its rows');
 
 // ── Cross-reference: every baseline entry has a matching action map entry ──
 console.log('\n=== Baseline / Action map cross-reference ===');
 const baselineIds = new Set(baseline.rows.map(r => r.baseline_id));
 const actionIds = new Set(actionMap.actions.map(a => a.baseline_id));
+
+assert(actionIds.size === actionMap.actions.length && baselineIds.size === baseline.rows.length, 'Unique control bindings');
+const lines = readFileSync(resolve(PROJECT_ROOT, 'apps/menubar/src/lib/components/Settings.svelte'), 'utf8').split(/\r?\n/);
+for (const a of actionMap.actions.filter(a => a.source.endsWith('/Settings.svelte'))) {
+  const row = baseline.rows.find(r => r.baseline_id === a.baseline_id);
+  assert(row?.symbol_or_route === `${a.source}:${a.line}`, `${a.handler}: wrong source line`);
+  const clicks = [...(lines[a.line - 1] || '').matchAll(/onclick=\{([^}]+)\}/g)];
+  assert(clicks.length === 1 && clicks[0][1].includes(a.handler), `${a.handler}: stale or shared control binding`);
+}
 
 // Check all baseline IDs are in the action map
 for (const id of baselineIds) {
@@ -109,7 +118,7 @@ for (const action of actionMap.actions) {
 console.log(`  navigation_display: ${classifications.navigation_display || 0}`);
 console.log(`  recovery_account:    ${classifications.recovery_account || 0}`);
 console.log(`  canonical_operation: ${classifications.canonical_operation || 0}`);
-assert((classifications.navigation_display || 0) + (classifications.recovery_account || 0) + (classifications.canonical_operation || 0) === 85, 'All 85 actions classified');
+for (const cls of VALID_CLASSES) assert(classifications[cls] === actionMap.classification_summary[cls], `${cls} summary matches actual controls`);
 
 // ── Policy: buttons never mint or reinterpret entitlement ───────────
 console.log('\n=== Policy: no commercial decisions in presenters ===');
@@ -261,7 +270,7 @@ if (failures > 0) {
   console.error('\n❌ TEST FAILED');
   process.exit(1);
 } else {
-  console.log('\n✅ 85/85 baseline menubar actions successfully mapped');
+  console.log(`\n✅ ${actionIds.size}/${baselineIds.size} baseline menubar actions successfully mapped`);
   console.log('✅ Buttons never mint or reinterpret entitlement');
   console.log('✅ Protected denial remains actionable');
   process.exit(0);

@@ -66,6 +66,10 @@ fn stale_scope_rebind_allowed(
     has_current_task: bool,
     active_scope_orphaned: bool,
 ) -> bool {
+    // A paused loop is intentional state even when its Workpoint is absent.
+    if status == WorkLoopStatus::Paused {
+        return false;
+    }
     active_scope_orphaned
         || !enabled
         || matches!(
@@ -751,54 +755,35 @@ fn writer_claim_scope_prefix_with_subpath(
     }
 }
 
-fn active_working_subpath_for_scope(
+// Enable and all subsequent observations must resolve exactly the same partition.
+// A child task may differ from the execution root; it never supplies the writer key.
+fn bound_writer_key(
     scope: &WorkLoopScope,
-    focusa: &focusa_core::types::FocusaState,
-) -> Option<String> {
-    // Prefer the bound execution workpoint's session subpath; fall back to
-    // the active workpoint record for the same project/continuity.
-    let root = scope.0.root_scope.root_path.to_string_lossy().to_string();
-    let continuity = scope.0.continuity_id.clone();
-    let candidates: Vec<&focusa_core::types::WorkpointRecord> = focusa
-        .workpoint
-        .records
-        .iter()
-        .filter(|record| {
-            record.project_root.as_deref() == Some(root.as_str())
-                && record.continuity_id.as_deref() == Some(continuity.as_str())
-        })
-        .collect();
-    // Bound execution workpoint first.
-    if let Some(bound) = focusa.work_loop.execution_workpoint_id.as_ref() {
-        if let Some(record) = candidates
-            .iter()
-            .find(|record| &record.workpoint_id == bound)
-        {
-            if let Some(subpath) = record
-                .session_identity
-                .as_ref()
-                .and_then(|identity| identity.working_subpath_id.clone())
-            {
-                let trimmed = subpath.trim().to_string();
-                if !trimmed.is_empty() {
-                    return Some(trimmed);
-                }
-            }
-        }
-    }
-    for record in candidates {
-        if let Some(subpath) = record
-            .session_identity
-            .as_ref()
-            .and_then(|identity| identity.working_subpath_id.clone())
-        {
-            let trimmed = subpath.trim().to_string();
-            if !trimmed.is_empty() {
-                return Some(trimmed);
-            }
-        }
-    }
-    None
+    focusa: &FocusaState,
+    workpoint_id: focusa_core::types::WorkpointId,
+    work_item_id: &str,
+) -> String {
+    let Some(record) = focusa.workpoint.records.iter().find(|record| {
+        record.workpoint_id == workpoint_id
+            && record.canonical
+            && record.work_item_id.as_deref() == Some(work_item_id)
+            && record
+                .project_root
+                .as_deref()
+                .zip(record.continuity_id.as_deref())
+                .is_some_and(|(root, continuity)| {
+                    work_loop_scope_matches(&scope.0, root, continuity)
+                })
+    }) else {
+        return "blocked:execution_workpoint_mismatch".into();
+    };
+    let subpath = super::workpoint::record_working_subpath_id(record);
+    writer_claim_key_for_partition_with_subpath(
+        scope.0.root_scope.root_path.to_string_lossy().as_ref(),
+        &scope.0.continuity_id,
+        Some(&subpath),
+        work_item_id,
+    )
 }
 
 pub(crate) fn writer_claim_key_for_partition(
@@ -857,21 +842,17 @@ fn writer_claim_key_from_scope(
     scope: &WorkLoopScope,
     focusa: &focusa_core::types::FocusaState,
 ) -> String {
-    let Some(work_item_id) = focusa
-        .work_loop
-        .execution_work_item_id
-        .as_deref()
-        .filter(|id| !id.trim().is_empty())
-    else {
-        return "blocked:active_work_item_required".to_string();
+    let wl = &focusa.work_loop;
+    if wl.execution_scope.as_ref() != Some(&scope.0) {
+        return "blocked:execution_scope_mismatch".into();
+    }
+    let (Some(id), Some(item)) = (
+        wl.execution_workpoint_id,
+        wl.execution_work_item_id.as_deref(),
+    ) else {
+        return "blocked:active_work_item_required".into();
     };
-    let subpath = active_working_subpath_for_scope(scope, focusa);
-    writer_claim_key_for_partition_with_subpath(
-        scope.0.root_scope.root_path.to_string_lossy().as_ref(),
-        &scope.0.continuity_id,
-        subpath.as_deref(),
-        work_item_id,
-    )
+    bound_writer_key(scope, focusa, id, item)
 }
 
 fn require_authoritative_claim_key(key: String) -> Result<String, (StatusCode, Json<Value>)> {
@@ -1044,20 +1025,52 @@ async fn ensure_writer_claim_for_work_item(
     state: &Arc<AppState>,
     headers: &HeaderMap,
     work_item_id: &str,
+    workpoint_id: focusa_core::types::WorkpointId,
 ) -> Result<WriterLease, (StatusCode, Json<Value>)> {
     let writer_id = writer_id_from_headers(headers)?;
-    if work_item_id.trim().is_empty() {
-        return Err(bad_request("work item id is required for writer claim"));
+    let (key, foreign) = {
+        let focusa = state.focusa.read().await;
+        let wl = &focusa.work_loop;
+        let foreign = wl
+            .execution_scope
+            .as_ref()
+            .filter(|owner| *owner != &scope.0);
+        if let Some(owner) = foreign
+            && !stale_scope_rebind_allowed(
+                wl.enabled,
+                wl.status,
+                wl.current_task.is_some(),
+                !canonical_workpoint_exists_for_scope(&focusa, owner),
+            )
+        {
+            return Err(work_loop_failure(
+                StatusCode::CONFLICT,
+                "enable",
+                "scope_mismatch",
+                "Execution scope changed; leave the other loop unchanged.".into(),
+            ));
+        }
+        (
+            require_authoritative_claim_key(bound_writer_key(
+                scope,
+                &focusa,
+                workpoint_id,
+                work_item_id,
+            ))?,
+            foreign.cloned(),
+        )
+    };
+    let mut claims = state.writer_claims.write().await;
+    if foreign
+        .as_ref()
+        .is_some_and(|owner| has_live_workstream_writer(&claims, owner, Utc::now()))
+    {
+        return Err(work_loop_failure(StatusCode::CONFLICT, "enable", "writer_conflict",
+            "A live writer owns the other loop. Continue with the requesting project's scoped Workpoint.".into()));
     }
-    let key = require_authoritative_claim_key(writer_claim_key_for_partition(
-        scope.0.root_scope.root_path.to_string_lossy().as_ref(),
-        &scope.0.continuity_id,
-        work_item_id,
-    ))?;
     let token = state
         .next_writer_fencing_token
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    let mut claims = state.writer_claims.write().await;
     acquire_writer_for_key(&mut claims, key, writer_id, token, Utc::now())
 }
 
@@ -1550,23 +1563,83 @@ fn render_continuous_turn_prompt(
     )
 }
 
+#[path = "work_loop_drivers.rs"]
+mod drivers;
+pub(crate) use drivers::{DriverBinding, DriverSlots};
+
+// Telemetry alone cannot submit a Work Loop outcome. The RPC reader owns its
+// own settlement; other adapters must present the exact, live writer fence.
+pub(super) async fn turn_writer(
+    state: &Arc<AppState>,
+    key: &WorkstreamKey,
+    headers: &HeaderMap,
+) -> Option<(DriverBinding, WriterLease)> {
+    if !permission_context(headers, state.config.auth_token.is_some()).allows("work-loop:write") {
+        return None;
+    }
+    let scope = WorkLoopScope(key.clone());
+    let lease = ensure_writer_claim(&scope, state, headers).await.ok()?;
+    let binding = driver_binding(state, &scope, &lease).await.ok()?;
+    Some((binding, lease))
+}
+
+async fn driver_binding(
+    state: &AppState,
+    scope: &WorkLoopScope,
+    lease: &WriterLease,
+) -> Result<DriverBinding, (StatusCode, Json<Value>)> {
+    let binding = DriverBinding::resolve(&*state.focusa.read().await, &scope.0)
+        .ok_or_else(|| conflict("Work Loop execution binding changed", None))?;
+    if !binding.current(state, lease).await {
+        return Err(conflict("Work Loop writer binding changed", None));
+    }
+    Ok(binding)
+}
+
+fn execution_frame<'a>(
+    state: &'a FocusaState,
+    binding: &DriverBinding,
+) -> Option<&'a focusa_core::types::FrameRecord> {
+    if !binding.matches(state) {
+        return None;
+    }
+    let workpoint = state
+        .workpoint
+        .records
+        .iter()
+        .find(|wp| wp.workpoint_id == binding.workpoint_id)?;
+    super::compaction::scoped_compaction_frame(
+        state,
+        binding.scope.root_scope.root_path.to_str(),
+        Some(&binding.scope.continuity_id),
+        workpoint.frame_id,
+    )
+}
+
 #[path = "pi_rpc_turn_boundary.rs"]
 pub(crate) mod pi_rpc_turn_boundary;
 
 async fn dispatch_pi_prompt(
     state: &Arc<AppState>,
+    binding: &DriverBinding,
+    lease: &WriterLease,
     message: String,
     expected_work_item_id: &str,
     request_turn: Action,
 ) -> Result<bool, (StatusCode, Json<Value>)> {
-    let mut guard = state.pi_rpc_session.lock().await;
+    let slot = state.pi_rpc_sessions.slot(binding).await;
+    let mut guard = slot.lock().await;
+    if !binding.current(state, lease).await {
+        return Ok(false);
+    }
     let Some(session) = guard.as_mut() else {
         return Err(bad_request("pi rpc driver not active"));
     };
     {
         let focusa = state.focusa.read().await;
         let wl = &focusa.work_loop;
-        if !wl.enabled
+        if !binding.matches(&focusa)
+            || !wl.enabled
             || continuation_boundary_reason(wl).is_some()
             || !wl.has_bound_transport()
             || wl.transport_session_id.as_deref() != Some(session.session_id.as_str())
@@ -1599,10 +1672,14 @@ async fn dispatch_pi_prompt(
 
 async fn maybe_auto_advance_from_blocked(
     state: &Arc<AppState>,
+    binding: &DriverBinding,
     reason: &str,
 ) -> Result<bool, (StatusCode, Json<Value>)> {
     let (enabled, status, current_task, boundary_reason, scope_root, execution_scope) = {
         let focusa = state.focusa.read().await;
+        if !binding.matches(&focusa) {
+            return Ok(false);
+        }
         (
             focusa.work_loop.enabled,
             focusa.work_loop.status,
@@ -1631,7 +1708,7 @@ async fn maybe_auto_advance_from_blocked(
     .await?;
 
     let Some(task) = current_task else {
-        if maybe_select_rooted_ready_work_item(state, &scope_root).await? {
+        if maybe_select_rooted_ready_work_item(state, binding, &scope_root).await? {
             let _ = state
                 .command_tx
                 .send(Action::CheckpointContinuousLoop {
@@ -1696,10 +1773,14 @@ async fn maybe_auto_advance_from_blocked(
 
 async fn maybe_select_rooted_ready_work_item(
     state: &Arc<AppState>,
+    binding: &DriverBinding,
     scope_root: &Path,
 ) -> Result<bool, (StatusCode, Json<Value>)> {
     let (boundary_reason, root_work_item_id) = {
         let focusa = state.focusa.read().await;
+        if !binding.matches(&focusa) {
+            return Ok(false);
+        }
         (
             continuation_boundary_reason(&focusa.work_loop),
             focusa.work_loop.execution_work_item_id.clone(),
@@ -1728,6 +1809,9 @@ async fn maybe_select_rooted_ready_work_item(
 
     let task_run_id = {
         let focusa = state.focusa.read().await;
+        if !binding.matches(&focusa) {
+            return Ok(false);
+        }
         focusa.work_loop.run.task_run_id
     };
     state
@@ -1761,12 +1845,19 @@ async fn maybe_select_rooted_ready_work_item(
 
 pub async fn maybe_dispatch_continuous_turn_prompt(
     state: &Arc<AppState>,
+    binding: &DriverBinding,
+    lease: &WriterLease,
     reason: &str,
 ) -> Result<bool, (StatusCode, Json<Value>)> {
+    if !binding.current(state, lease).await {
+        return Ok(false);
+    }
     // Native Pi retains its own run through retries, compaction and follow-ups.
     // Check before selection and again atomically when reserving the prompt.
     if state
-        .pi_rpc_session
+        .pi_rpc_sessions
+        .slot(binding)
+        .await
         .lock()
         .await
         .as_ref()
@@ -1774,7 +1865,7 @@ pub async fn maybe_dispatch_continuous_turn_prompt(
     {
         return Ok(false);
     }
-    let _ = maybe_auto_advance_from_blocked(state, reason).await?;
+    let _ = maybe_auto_advance_from_blocked(state, binding, reason).await?;
 
     let (
         enabled,
@@ -1793,10 +1884,10 @@ pub async fn maybe_dispatch_continuous_turn_prompt(
         execution_scope,
     ) = {
         let focusa = state.focusa.read().await;
-        let active_frame = focusa
-            .focus_stack
-            .active_id
-            .and_then(|aid| focusa.focus_stack.frames.iter().find(|f| f.id == aid));
+        if !binding.matches(&focusa) {
+            return Ok(false);
+        }
+        let active_frame = execution_frame(&focusa, binding);
         (
             focusa.work_loop.enabled,
             focusa.work_loop.status,
@@ -1859,9 +1950,12 @@ pub async fn maybe_dispatch_continuous_turn_prompt(
         return Ok(false);
     }
     if current_task.is_none() {
-        if maybe_select_rooted_ready_work_item(state, &scope_root).await? {
+        if maybe_select_rooted_ready_work_item(state, binding, &scope_root).await? {
             let refreshed_task = {
                 let focusa = state.focusa.read().await;
+                if !binding.matches(&focusa) {
+                    return Ok(false);
+                }
                 focusa.work_loop.current_task.clone()
             };
             if let Some(task) = refreshed_task {
@@ -1872,6 +1966,8 @@ pub async fn maybe_dispatch_continuous_turn_prompt(
                     render_continuous_turn_prompt(&task, mission, focus, last_checkpoint_id);
                 return dispatch_pi_prompt(
                     state,
+                    binding,
+                    lease,
                     prompt,
                     &task.work_item_id,
                     Action::RequestNextContinuousTurn {
@@ -1962,6 +2058,8 @@ pub async fn maybe_dispatch_continuous_turn_prompt(
     let prompt = render_continuous_turn_prompt(&task, mission, focus, last_checkpoint_id);
     dispatch_pi_prompt(
         state,
+        binding,
+        lease,
         prompt,
         &task.work_item_id,
         Action::RequestNextContinuousTurn {
@@ -2855,6 +2953,44 @@ fn work_loop_status_surface_state(
     }
 }
 
+// Inspection of another partition is permitted, projection of its state is not.
+// Never combine the caller's Workpoint with another loop's task, lease or budget.
+fn isolated_loop_observation(
+    s: &FocusaState,
+    scope: &WorkLoopScope,
+    key: &str,
+) -> Option<Json<Value>> {
+    let wl = &s.work_loop;
+    if !key.starts_with("blocked:") {
+        return None;
+    }
+    let foreign = wl
+        .execution_scope
+        .as_ref()
+        .is_some_and(|owner| owner != &scope.0);
+    let unbound = wl.execution_scope.is_none()
+        && !wl.enabled
+        && wl.current_task.is_none()
+        && wl.execution_workpoint_id.is_none()
+        && wl.execution_work_item_id.is_none();
+    let code = if foreign {
+        "FOREIGN_EXECUTION_LOOP"
+    } else if unbound {
+        "NO_SCOPED_LOOP"
+    } else {
+        "EXECUTION_PARTITION_MISMATCH"
+    };
+    Some(Json(json!({
+        "schema":WORK_LOOP_STATUS_SCHEMA, "supported_states":WORK_LOOP_TYPED_STATES,
+        "state":if unbound { "zero" } else { "blocked" }, "status":"not_attached",
+        "code":code, "operation_scope":"work_loop_control_only", "enabled":false,
+        "current_task":null, "active_workpoint":scoped_workpoint_summary_for_status(s, &scope.0),
+        "execution_partition":{"schema":"focusa.work_loop_execution_partition.v2", "partition_status":"not_attached"},
+        "dispatch_readiness":{"ready":false,"boundary_reason":code},
+        "next_step_hint":"Use this project's scoped Workpoint resume, checkpoint and evidence routes. No execution lease was established. Leave other loops unchanged."
+    })))
+}
+
 async fn health(
     scope: WorkLoopScope,
     State(state): State<Arc<AppState>>,
@@ -2869,6 +3005,9 @@ async fn health(
     let s = { state.focusa.read().await.clone() };
     let wl = &s.work_loop;
     let claim_key = writer_claim_key_from_scope(&scope, &s);
+    if let Some(observation) = isolated_loop_observation(&s, &scope, &claim_key) {
+        return Ok(observation);
+    }
     let active_lease = {
         let claims = state.writer_claims.read().await;
         active_writer_lease_for_key(&claims, &claim_key, Utc::now())
@@ -2934,6 +3073,9 @@ async fn status(
     let s = { state.focusa.read().await.clone() };
     let wl = &s.work_loop;
     let claim_key = writer_claim_key_from_scope(&scope, &s);
+    if let Some(observation) = isolated_loop_observation(&s, &scope, &claim_key) {
+        return Ok(observation);
+    }
     let active_lease = {
         let claims = state.writer_claims.read().await;
         active_writer_lease_for_key(&claims, &claim_key, Utc::now())
@@ -2982,8 +3124,11 @@ async fn status(
         record_json_response_size("/v1/work-loop/status", &payload);
         return Ok(Json(payload));
     }
-    let driver_snapshot = {
-        let guard = state.pi_rpc_session.lock().await;
+    let binding = DriverBinding::resolve(&s, &scope.0);
+    let active_frame = binding.as_ref().and_then(|b| execution_frame(&s, b));
+    let driver_snapshot = if let Some(binding) = &binding {
+        let slot = state.pi_rpc_sessions.slot(binding).await;
+        let guard = slot.lock().await;
         guard.as_ref().map(|session| {
             json!({
                 "adapter": "pi-rpc",
@@ -2992,6 +3137,8 @@ async fn status(
                 "uptime_ms": session.started_at.elapsed().as_millis(),
             })
         })
+    } else {
+        None
     };
     let scope_root = request_scope_root(&scope);
     let worktree = worktree_status_snapshot(&scope_root).await;
@@ -3100,7 +3247,7 @@ async fn status(
         "pause_flags": wl.pause_flags,
         "decision_context": wl.decision_context,
         "continuation_inputs": {
-            "active_mission": { "intent": s.focus_stack.frames.iter().find(|f| Some(f.id) == s.focus_stack.active_id).map(|f| f.focus_state.intent.clone()), "frame_id": s.focus_stack.active_id },
+            "active_mission": { "intent": active_frame.map(|f| f.focus_state.intent.clone()), "frame_id": active_frame.map(|f| f.id) },
             "current_ask": wl.decision_context.current_ask,
             "ask_kind": wl.decision_context.ask_kind,
             "scope_kind": wl.decision_context.scope_kind,
@@ -3196,6 +3343,9 @@ async fn status_deep(
         let s = state.focusa.read().await;
         let wl = &s.work_loop;
         let claim_key = writer_claim_key_from_scope(&scope, &s);
+        if let Some(observation) = isolated_loop_observation(&s, &scope, &claim_key) {
+            return Ok(observation);
+        }
         let active_lease = {
             let claims = state.writer_claims.read().await;
             active_writer_lease_for_key(&claims, &claim_key, Utc::now())
@@ -3374,8 +3524,14 @@ async fn enable(
                 active != &scope.0 && !canonical_workpoint_exists_for_scope(&focusa, active)
             })
     };
-    let writer_lease =
-        ensure_writer_claim_for_work_item(&scope, &state, &headers, &parent_work_item_id).await?;
+    let writer_lease = ensure_writer_claim_for_work_item(
+        &scope,
+        &state,
+        &headers,
+        &parent_work_item_id,
+        workpoint_id,
+    )
+    .await?;
     send_work_loop_action(&state, "work_loop_dispatch", action).await?;
 
     {
@@ -3387,11 +3543,18 @@ async fn enable(
             },
         )
         .await?;
-        let _ = maybe_dispatch_continuous_turn_prompt(
-            &state,
-            "continuous work enabled with ready work selected",
-        )
-        .await;
+        let binding = DriverBinding::resolve(&*state.focusa.read().await, &scope.0);
+        if let Some(binding) = binding
+            && binding.workpoint_id == workpoint_id
+        {
+            let _ = maybe_dispatch_continuous_turn_prompt(
+                &state,
+                &binding,
+                &writer_lease,
+                "continuous work enabled with ready work selected",
+            )
+            .await;
+        }
     }
 
     Ok(Json(
@@ -3535,8 +3698,11 @@ async fn select_next(
             state.mark_external_mutation();
         }
     }
+    let binding = driver_binding(&state, &scope, &writer_lease).await?;
     let _ = maybe_dispatch_continuous_turn_prompt(
         &state,
+        &binding,
+        &writer_lease,
         "ready work selected for continuous execution",
     )
     .await;
@@ -3678,7 +3844,15 @@ async fn start_pi_driver(
     if payload.idempotency_key.trim().is_empty() {
         return Err(bad_request("idempotency_key must not be empty"));
     }
-    let mut guard = state.pi_rpc_session.lock().await;
+    let binding = driver_binding(&state, &scope, &writer_lease).await?;
+    let slot = state.pi_rpc_sessions.slot(&binding).await;
+    let mut guard = slot.lock().await;
+    if binding.workpoint_id != transport_workpoint_id
+        || binding.work_item_id != transport_work_item_id
+        || !binding.current(&state, &writer_lease).await
+    {
+        return Err(conflict("Pi transport execution binding changed", None));
+    }
     let stale_driver = guard
         .as_mut()
         .is_some_and(|existing| !matches!(existing.child.try_wait(), Ok(None)));
@@ -3844,6 +4018,8 @@ async fn start_pi_driver(
         started_at: std::time::Instant::now(),
     });
 
+    drop(guard);
+    let driver_lease = writer_lease.clone();
     tokio::spawn(async move {
         let mut seq: u64 = 1;
         let mut last_assistant_output = String::new();
@@ -3859,7 +4035,7 @@ async fn start_pi_driver(
                 .to_string();
             if let Some(response) = extension_ui_response(&parsed, &work_loop_root) {
                 let encoded = format!("{}\n", response);
-                let mut session_guard = state_for_events.pi_rpc_session.lock().await;
+                let mut session_guard = slot.lock().await;
                 if let Some(session) = session_guard.as_mut()
                     && session.session_id == attach_session_id
                 {
@@ -3868,7 +4044,7 @@ async fn start_pi_driver(
                 }
             }
             if kind == "agent_start" {
-                let mut guard = state_for_events.pi_rpc_session.lock().await;
+                let mut guard = slot.lock().await;
                 if let Some(session) = guard.as_mut()
                     && session.session_id == attach_session_id
                 {
@@ -3881,7 +4057,7 @@ async fn start_pi_driver(
                         == Some("handled"))
                 && let Some(id) = parsed.get("id").and_then(Value::as_str)
             {
-                let mut guard = state_for_events.pi_rpc_session.lock().await;
+                let mut guard = slot.lock().await;
                 if let Some(session) = guard.as_mut()
                     && session.session_id == attach_session_id
                 {
@@ -3950,7 +4126,7 @@ async fn start_pi_driver(
             if kind == "agent_settled" {
                 // Keep custody through outcome submission. A replacement driver
                 // cannot settle the previous driver's run.
-                let mut guard = state_for_events.pi_rpc_session.lock().await;
+                let mut guard = slot.lock().await;
                 let Some(session) = guard.as_mut().filter(|s| s.session_id == attach_session_id)
                 else {
                     break;
@@ -3959,14 +4135,17 @@ async fn start_pi_driver(
                     let focusa = state_for_events.focusa.read().await;
                     let wl = &focusa.work_loop;
                     (
-                        wl.has_bound_transport()
+                        binding.matches(&focusa)
+                            && wl.has_bound_transport()
                             && wl.transport_session_id.as_deref()
                                 == Some(attach_session_id.as_str()),
                         wl.current_task.clone(),
                         wl.run.task_run_id,
                     )
                 };
-                let was_busy = session.turn_boundary.is_busy() && still_bound;
+                let was_busy = session.turn_boundary.is_busy()
+                    && still_bound
+                    && binding.current(&state_for_events, &driver_lease).await;
                 let aborted = parsed.get("aborted").and_then(Value::as_bool);
                 let failure = if aborted != Some(false) {
                     Some("Pi run settled with abort or unknown stop disposition")
@@ -4047,6 +4226,8 @@ async fn start_pi_driver(
                 if was_busy {
                     let _ = maybe_dispatch_continuous_turn_prompt(
                         &state_for_events,
+                        &binding,
+                        &driver_lease,
                         "Pi RPC run settled and ready work remains",
                     )
                     .await;
@@ -4056,7 +4237,7 @@ async fn start_pi_driver(
         }
 
         let stale_session = {
-            let mut session_guard = state_for_events.pi_rpc_session.lock().await;
+            let mut session_guard = slot.lock().await;
             if session_guard
                 .as_ref()
                 .is_some_and(|session| session.session_id == attach_session_id)
@@ -4114,8 +4295,7 @@ async fn prompt_pi_driver(
         "work_loop_driver_prompt",
     )
     .await?;
-    ensure_writer_claim(&scope, &state, &headers).await?;
-    let mut guard = state.pi_rpc_session.lock().await;
+    let mut guard = claimed_driver(&scope, &state, &headers).await?;
     let Some(session) = guard.as_mut() else {
         return Err(bad_request("pi rpc driver not active"));
     };
@@ -4157,6 +4337,28 @@ async fn prompt_pi_driver(
     })))
 }
 
+async fn claimed_driver(
+    scope: &WorkLoopScope,
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+) -> Result<
+    tokio::sync::OwnedMutexGuard<Option<crate::server::PiRpcSession>>,
+    (StatusCode, Json<Value>),
+> {
+    let lease = ensure_writer_claim(scope, state, headers).await?;
+    let binding = driver_binding(state, scope, &lease).await?;
+    let guard = state
+        .pi_rpc_sessions
+        .slot(&binding)
+        .await
+        .lock_owned()
+        .await;
+    if !binding.current(state, &lease).await {
+        return Err(conflict("Pi driver ownership changed", None));
+    }
+    Ok(guard)
+}
+
 async fn abort_pi_driver(
     scope: WorkLoopScope,
     State(state): State<Arc<AppState>>,
@@ -4166,8 +4368,7 @@ async fn abort_pi_driver(
     if !permissions.allows("work-loop:write") {
         return Err(forbid("work-loop:write"));
     }
-    ensure_writer_claim(&scope, &state, &headers).await?;
-    let mut guard = state.pi_rpc_session.lock().await;
+    let mut guard = claimed_driver(&scope, &state, &headers).await?;
     let Some(mut session) = guard.take() else {
         return Err(bad_request("pi rpc driver not active"));
     };
@@ -4196,8 +4397,7 @@ async fn stop_pi_driver(
     if !permissions.allows("work-loop:write") {
         return Err(forbid("work-loop:write"));
     }
-    ensure_writer_claim(&scope, &state, &headers).await?;
-    let mut guard = state.pi_rpc_session.lock().await;
+    let mut guard = claimed_driver(&scope, &state, &headers).await?;
     let Some(mut session) = guard.take() else {
         return Err(bad_request("pi rpc driver not active"));
     };
@@ -4578,8 +4778,16 @@ async fn transport_degraded(
 async fn checkpoints(
     scope: WorkLoopScope,
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !permission_context(&headers, state.config.auth_token.is_some()).allows("work-loop:read") {
+        return Err(forbid("work-loop:read"));
+    }
     let focusa = state.focusa.read().await;
+    let key = writer_claim_key_from_scope(&scope, &focusa);
+    if let Some(observation) = isolated_loop_observation(&focusa, &scope, &key) {
+        return Ok(observation);
+    }
     let wl = &focusa.work_loop;
     Ok(Json(json!({
         "last_checkpoint_id": wl.run.last_checkpoint_id,
@@ -4749,8 +4957,14 @@ async fn heartbeat(
                 format!("temporal pulse persistence failed: {error:?}"),
             )
         })?;
-    let dispatched =
-        maybe_dispatch_continuous_turn_prompt(&state, "daemon heartbeat supervisor tick").await?;
+    let binding = driver_binding(&state, &scope, &writer_lease).await?;
+    let dispatched = maybe_dispatch_continuous_turn_prompt(
+        &state,
+        &binding,
+        &writer_lease,
+        "daemon heartbeat supervisor tick",
+    )
+    .await?;
 
     Ok(Json(json!({
         "ok": true,
@@ -5137,6 +5351,19 @@ mod tests {
         assert!(!canonical_workpoint_exists_for_scope(&state, &missing_key));
         let summary = scoped_workpoint_summary_for_status(&state, &focusa_key);
         assert_eq!(summary["active_workpoint_id"], json!(focusa_id));
+        let scope = WorkLoopScope(focusa_key.clone());
+        state.work_loop.execution_scope = Some(focusa_key);
+        state.work_loop.execution_workpoint_id = Some(focusa_id);
+        state.work_loop.execution_work_item_id = Some("focusa-root".into());
+        let valid = writer_claim_key_from_scope(&scope, &state);
+        assert!(!valid.starts_with("blocked:"));
+        assert!(isolated_loop_observation(&state, &scope, &valid).is_none());
+        state.work_loop.execution_work_item_id = Some("other-task".into());
+        let mixed = writer_claim_key_from_scope(&scope, &state);
+        assert_eq!(mixed, "blocked:execution_workpoint_mismatch");
+        let Json(observation) = isolated_loop_observation(&state, &scope, &mixed).unwrap();
+        assert_eq!(observation["code"], "EXECUTION_PARTITION_MISMATCH");
+        assert!(!observation.to_string().contains("other-task"));
     }
 
     #[test]
@@ -5309,6 +5536,16 @@ mod tests {
 
     #[test]
     fn stale_inert_or_orphaned_scope_rebinds_only_at_safe_boundaries() {
+        for enabled in [false, true] {
+            for has_task in [false, true] {
+                assert!(!stale_scope_rebind_allowed(
+                    enabled,
+                    WorkLoopStatus::Paused,
+                    has_task,
+                    true
+                ));
+            }
+        }
         assert!(stale_scope_rebind_allowed(
             false,
             WorkLoopStatus::Blocked,

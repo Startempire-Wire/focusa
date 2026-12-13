@@ -831,6 +831,7 @@ name = "focusa-menubar"
 version = "0.9.218-dev"
 dependencies = [
  "mdns-sd",
+ "security-framework",
  "serde",
  "serde_json",
  "tauri",

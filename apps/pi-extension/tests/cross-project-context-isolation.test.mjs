@@ -231,8 +231,8 @@ test("session restore rejects foreign trajectory ScopeRef and validates same-pro
       },
       store
     ),
-    true,
-    "same-project prior-continuity fallback remains available"
+    false,
+    "same-project advisory history cannot enter the current mission cache"
   );
   assert.equal(
     matches({ ...snapshot, fallback_prior_project_trajectory: true }, store),

@@ -21,6 +21,7 @@ except Exception as exc:  # pragma: no cover - CI image provides PyYAML
 
 SOURCE_VALIDATION_WORKFLOWS = {
     "ci.yml",
+    "desktop-spec172-entitlement-gate.yml",
     "spec152-documentation-consistency.yml",
     "structural-guards.yml",
 }

@@ -4,7 +4,8 @@ import type { FocusaConfig } from "./config.js";
 import type { ContextPressureTelemetry } from "./context-pressure-telemetry.js";
 import type { ProviderCompactionCapabilities } from "./provider-compaction-capabilities.js";
 import { selectCompactionPolicy, type CompactionPolicySelection } from "./compaction-policy-selector.js";
-import { focusaFetch, focusaPost } from "./state.js";
+import { currentAttachmentKey, focusaFetch, focusaPost } from "./state.js";
+import { projectAttachmentEnvironment } from "./scoped-state.js";
 
 interface RustPolicyLease {
   lease_id: string;
@@ -33,11 +34,15 @@ interface CachedResolution {
 const cache = new Map<string, CachedResolution>();
 const MAX_CACHE_ENTRIES = 32;
 
-function runtimeKey(ctx: ExtensionContext): string {
+export function compactionRuntimeKey(ctx: ExtensionContext): string | undefined {
+  const attachment = currentAttachmentKey();
+  if (!attachment || attachment.session_id !== ctx.sessionManager.getSessionId() ||
+      !projectAttachmentEnvironment(attachment, {})) return undefined;
   const model = (ctx as any)?.model ?? {};
   return JSON.stringify([
-    ctx.sessionManager.getSessionId(),
-    ctx.cwd,
+    attachment,
+    model.api ?? null,
+    model.maxOutputTokens ?? model.maxTokens ?? null,
     model.provider ?? model.providerId ?? null,
     model.id ?? model.modelId ?? model.name ?? null,
     model.contextWindow ?? null,
@@ -53,6 +58,7 @@ export async function prewarmCompactionPolicy(
   ctx: ExtensionContext,
   config?: Pick<
     FocusaConfig,
+    | "focusaExtensionBuild"
     | "bloatgaurdProfile"
     | "compactionPolicyMode"
     | "compactionCanaryEnrollment"
@@ -60,8 +66,13 @@ export async function prewarmCompactionPolicy(
     | "compactionAdaptiveConfidence"
   >
 ): Promise<void> {
-  const key = runtimeKey(ctx);
+  const key = compactionRuntimeKey(ctx);
+  if (!key) return;
+  const attachment = currentAttachmentKey()!;
   const model = (ctx as any)?.model ?? {};
+  const outputLimit = model.maxOutputTokens ?? model.maxTokens;
+  // Never retain a previous resolution if revalidation fails.
+  cache.delete(key);
   const response = await focusaFetch("/compaction/policy/resolve", {
     method: "POST",
     body: JSON.stringify({
@@ -80,11 +91,11 @@ export async function prewarmCompactionPolicy(
         endpoint_class: bounded(model.baseUrlClass, 120),
         api_version: bounded(model.apiVersion, 120),
         beta_features: Array.isArray(model.betaFeatures) ? model.betaFeatures.slice(0, 32) : [],
-        adapter_revision: "focusa-pi-bridge@0.9.143",
+        adapter_revision: config?.focusaExtensionBuild || "focusa-pi-bridge@unknown",
         capability_evidence_revision: "daemon-registry",
         context_window: Number.isFinite(Number(model.contextWindow)) ? Number(model.contextWindow) : null,
-        max_output_tokens: Number.isFinite(Number(model.maxOutputTokens))
-          ? Number(model.maxOutputTokens)
+        max_output_tokens: Number.isSafeInteger(outputLimit) && outputLimit > 0
+          ? outputLimit
           : null,
         reasoning_enabled: typeof model.reasoning === "boolean" ? model.reasoning : null,
         transport: bounded(model.transport, 120),
@@ -92,18 +103,22 @@ export async function prewarmCompactionPolicy(
         cache_mode: bounded(model.cacheBehavior, 120),
         harness_mode: "pi",
         objective_profile: config?.bloatgaurdProfile ?? "daily_driver",
-        session_id: ctx.sessionManager.getSessionId(),
-        attachment_id: ctx.sessionManager.getSessionFile() ?? ctx.sessionManager.getSessionId(),
+        session_id: attachment.session_id,
+        attachment_id: attachment.attachment_id,
+        // The daemon derives these from scope headers, never the request body.
         project_root: null,
         continuity_id: null,
       },
     }),
   });
-  const lease = response?.lease as RustPolicyLease | undefined;
+  if (key !== compactionRuntimeKey(ctx) || response?.status !== "resolved" ||
+      response.schema !== "focusa.compaction_policy_resolve_result.v1") return;
+  const lease = response.lease as RustPolicyLease | undefined;
   const policy = response?.resolution?.selected as RustPolicyBundle | undefined;
   const runtimeSegment = String(response?.runtime_fingerprint?.segment_key ?? "");
   const workstreamHash = String(response?.workstream_hash ?? "");
-  if (!lease?.lease_id || !policy?.policy_id || !runtimeSegment || !workstreamHash) return;
+  if (!lease?.lease_id || !policy?.policy_id || lease.policy_id !== policy.policy_id ||
+      !runtimeSegment || !workstreamHash) return;
   cache.set(key, { runtimeKey: key, runtimeSegment, workstreamHash, lease, policy });
   while (cache.size > MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value!);
 }
@@ -114,7 +129,8 @@ export function selectFrozenCompactionPolicy(
   telemetry: ContextPressureTelemetry,
   capabilities: ProviderCompactionCapabilities
 ): CompactionPolicySelection {
-  const cached = cache.get(runtimeKey(ctx));
+  const key = compactionRuntimeKey(ctx);
+  const cached = key && cache.get(key);
   if (!cached) return selectCompactionPolicy(telemetry, capabilities);
   const percent = telemetry.percent;
   const contextWindow = capabilities.contextWindow;
@@ -165,7 +181,8 @@ export function observeFrozenCompactionOutcome(
     rollbackTriggered: boolean;
   }
 ): void {
-  const cached = cache.get(runtimeKey(ctx));
+  const key = compactionRuntimeKey(ctx);
+  const cached = key && cache.get(key);
   if (!cached) return;
   focusaPost("/compaction/policy/observe", {
     schema: "focusa.compaction_policy_observe_request.v1",

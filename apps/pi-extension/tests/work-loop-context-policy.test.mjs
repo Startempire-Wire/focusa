@@ -18,7 +18,7 @@ function context(lease, response) {
     focusaFetchDetailed: async (path, options) => { calls.push({ path, options }); return response; },
   };
   deps.requiredWriterLeaseHeaders = loadSourceSection('tools.ts',
-    '  async function requiredWriterLeaseHeaders(', '  function firstBdReadyIdFromText(', deps,
+    '  async function requiredWriterLeaseHeaders(', '  async function inferRootWorkItemId(', deps,
     'requiredWriterLeaseHeaders');
   return { calls, tool: loadRegisteredTool('focusa_work_loop_context', deps, [], source) };
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate the deterministic 390-row Spec 152F reconciliation frontier."""
+"""Validate the reviewed Spec 152F reconciliation frontier."""
 
 import hashlib
 import importlib.util
@@ -28,27 +28,28 @@ assert index["schema"] == "focusa.spec152f.surface_reconciliation.v1"
 assert index["authority"] == "docs/152f-simple-entitlement-gating-and-future-granularity-addendum.md"
 assert index["policy"] == "docs/contracts/spec152f-entitlement-policy.v1.yaml"
 assert index["baseline_coverage"] == "docs/contracts/spec152-entitlement-coverage.v1.json"
-assert index["baseline_counts"] == {"covered": 600, "unmatched": 390, "total": 990}
+assert index["baseline_counts"] == {"covered": 719, "unmatched": 502, "total": 1221}
 assert index["surface_counts"] == {
-    "rest": 189,
-    "cli": 87,
-    "menubar": 85,
+    "rest": 262,
+    "cli": 104,
+    "menubar": 88,
+    "pi_tool": 17,
     "release": 18,
-    "update": 5,
-    "export": 4,
+    "update": 6,
+    "export": 5,
     "scheduler": 2,
 }
 assert index["resolution_counts"] == {
-    "base_entitlement_candidate": 149,
-    "inherit_canonical_operation": 178,
-    "premium_family_candidate": 51,
-    "recovery_or_read_allowance": 3,
+    "base_entitlement_candidate": 210,
+    "inherit_canonical_operation": 216,
+    "premium_family_candidate": 63,
+    "recovery_or_read_allowance": 4,
     "scanner_exclusion_test_only": 9,
 }
 assert index["unknown_method_routes"] == 0
 assert index["test_only_scanner_exclusions"] == 9
-assert index["runtime_file_entries"] == 29
-assert index["runtime_file_entries_after_test_exclusion"] == 20
+assert index["runtime_file_entries"] == 48
+assert index["runtime_file_entries_after_test_exclusion"] == 39
 assert index["coverage_canonical_sha256"] == hashlib.sha256(
     json.dumps(baseline_coverage, sort_keys=True, separators=(",", ":")).encode()
 ).hexdigest()
@@ -73,8 +74,8 @@ for group, ref in sorted(index["shards"].items()):
     assert shard["row_count"] == ref["row_count"] == len(shard["rows"])
     rows.extend(shard["rows"])
 
-assert len(rows) == 390
-assert len({row["baseline_id"] for row in rows}) == 390
+assert len(rows) == index["baseline_counts"]["unmatched"]
+assert len({row["baseline_id"] for row in rows}) == len(rows)
 required_fields = {
     "baseline_id",
     "surface",
@@ -115,7 +116,7 @@ unknown_rest = [row for row in rows if row["surface"] == "rest" and row["mutatio
 assert len(unknown_rest) == 0
 
 known_rest = [row for row in rows if row["surface"] == "rest" and row["mutation_class"] == "mutation"]
-assert len(known_rest) == 189
+assert len(known_rest) == index["surface_counts"]["rest"]
 assert not any(row["resolution"] == "metadata_repair_required" for row in known_rest)
 known_rest_owners = {row["owner_task"] for row in known_rest}
 assert known_rest_owners == {"focusa-vbcqu.20.14.24"} or known_rest_owners == {"focusa-vbcqu.20.14.23", "focusa-vbcqu.20.14.24"}
@@ -135,8 +136,8 @@ assert {row["owner_task"] for row in excluded} == {"focusa-vbcqu.20.14.27"}
 assert all("/tests/" in "/" + row["symbol_or_route"] or row["symbol_or_route"].endswith("_test.rs") for row in excluded)
 
 runtime = [row for row in rows if row["surface"] not in {"rest", "cli", "menubar"}]
-assert len(runtime) == 29
-assert sum(row["resolution"] != "scanner_exclusion_test_only" for row in runtime) == 20
+assert len(runtime) == index["runtime_file_entries"]
+assert sum(row["resolution"] != "scanner_exclusion_test_only" for row in runtime) == index["runtime_file_entries_after_test_exclusion"]
 assert {row["owner_task"] for row in runtime if row["resolution"] != "scanner_exclusion_test_only"} == {
     "focusa-vbcqu.20.14.28"
 }
@@ -146,6 +147,7 @@ assert {row["symbol_or_route"] for row in recovery} == {
     "/v1/update/rollback",
     "crates/focusa-api/src/routes/silent_sessions_retention_export.rs",
     "crates/focusa-cli/src/commands/export.rs",
+    "crates/focusa-core/src/callgraph_export.rs",
 }
 assert not any(row["resolution"] in {"free", "unrestricted", "separate_sku"} for row in rows)
 

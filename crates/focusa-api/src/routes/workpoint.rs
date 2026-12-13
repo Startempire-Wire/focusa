@@ -243,7 +243,7 @@ fn session_identity_working_subpath_id(identity: Option<&FocusaSessionIdentity>)
     })
 }
 
-fn record_working_subpath_id(record: &WorkpointRecord) -> String {
+pub(super) fn record_working_subpath_id(record: &WorkpointRecord) -> String {
     session_identity_working_subpath_id(record.session_identity.as_ref())
         .unwrap_or_else(|| "primary".to_string())
 }

@@ -3545,11 +3545,19 @@ export async function refreshTrajectoryClarityLifecycle(
   const query = new URLSearchParams();
   query.set("mode", "summary");
   query.set("project_root", projectRoot);
-  query.set("allow_prior_project_trajectory", "true");
-  if (getAttachmentRuntime().sessionFrameKey) query.set("session_id", getAttachmentRuntime().sessionFrameKey);
+  const callerKey = currentTrajectoryCacheKey();
+  const caller = getAttachmentRuntime();
+  const originalStore = getCurrentScopeStore();
+  if (!callerKey || !originalStore || originalStore.identity.rootPath !== projectRoot ||
+      originalStore.identity.continuityId !== continuityId) return null;
+  const stillCurrent = () => getAttachmentRuntime() === caller && currentTrajectoryCacheKey() === callerKey &&
+    getCurrentScopeStore() === originalStore;
+  query.set("allow_prior_project_trajectory", "false");
+  query.set("session_id", caller.sessionFrameKey!);
   query.set("continuity_id", continuityId);
   try {
     const view = await focusaFetch(`/trajectory/view?${query.toString()}`);
+    if (!stillCurrent()) return null;
     const projectIdentity = view?.project_identity || {};
     const projectIdentityApi = projectIdentity?.project_identity_api || {};
     const scopeRef = projectIdentity?.scope_ref || projectIdentityApi?.scope_ref || {};
@@ -3580,17 +3588,8 @@ export async function refreshTrajectoryClarityLifecycle(
     ) {
       throw new Error("trajectory_scope_verification_failed");
     }
-    if (view?.trajectory?.fallback_prior_project_trajectory === true) {
-      const sourceContinuity = String(view?.trajectory?.fallback_source_continuity_id || "").trim();
-      if (
-        receipt?.status !== "verified_same_project_fallback" ||
-        !sourceContinuity ||
-        sourceContinuity === expectedScope.continuity_id ||
-        String(receipt?.continuity_id || "").trim() !== sourceContinuity
-      ) {
-        throw new Error("trajectory_fallback_source_invalid");
-      }
-    } else if (
+    if (
+      view?.trajectory?.fallback_prior_project_trajectory === true ||
       receipt?.status !== "verified_exact" ||
       String(receipt?.continuity_id || "").trim() !== expectedScope.continuity_id
     ) {
@@ -3672,8 +3671,9 @@ export async function refreshTrajectoryClarityLifecycle(
       canonical: snapshot.canonical,
       degraded: snapshot.degraded,
     });
-    return snapshot;
+    return getLastTrajectoryClarity();
   } catch {
+    if (!stillCurrent()) return null;
     setLastTrajectoryClarity({
       reason,
       status: "unavailable",
@@ -3778,7 +3778,7 @@ export function adoptVerifiedContinuityForCurrentSession(
   return true;
 }
 
-export function adoptPersistedContinuityForSession(data: any, eventSessionId: string, cwd: string): void {
+export function adoptPersistedContinuityForSession(data: any, eventSessionId: string, cwd: string): boolean {
   const persistedSessionId = String(data?.sessionId || "").trim();
   const persistedContinuityId = String(data?.continuityId || "").trim();
   if (!persistedSessionId || persistedSessionId !== eventSessionId || !persistedContinuityId) {
@@ -3786,19 +3786,20 @@ export function adoptPersistedContinuityForSession(data: any, eventSessionId: st
     getAttachmentRuntime().activeFrameTitle = null;
     setActiveWorkpointPacket(null);
     setActiveWorkpointSummary("");
-    return;
+    return false;
   }
   const packet = data?.activeWorkpointPacket || null;
   // Adapter stamps are projection metadata, not proof of the record's origin.
   const originSession = String(packet?.session_id || packet?.session_identity?.pi_session_id || packet?.session_identity?.session_frame_key || "").trim();
-  if (!originSession || originSession !== eventSessionId) {
+  if (!originSession || originSession !== eventSessionId ||
+      [packet?.session_identity?.pi_session_id, packet?.session_identity?.session_frame_key].some(id => id && id !== eventSessionId)) {
     // Discard only transient derived goal labels; canonical journals remain intact.
     getAttachmentRuntime().activeFrameGoal = null;
     getAttachmentRuntime().activeFrameTitle = null;
     setActiveWorkpointPacket(null);
     setActiveWorkpointSummary("");
     setLastTrajectoryClarity(null);
-    return;
+    return false;
   }
   const packetProjectRoot = normalizeProjectRoot(packet?.project_root);
   const packetContinuityId = String(packet?.continuity_id || "").trim();
@@ -3808,9 +3809,8 @@ export function adoptPersistedContinuityForSession(data: any, eventSessionId: st
     isProjectRootAuthoritySafe(packetProjectRoot) &&
     packetProjectRoot === normalizeProjectRoot(cwd) &&
     packetContinuityId === persistedContinuityId &&
-    packet.canonical !== false &&
-    packet.status !== "partial" &&
-    packet.status !== "rejected_scope_mismatch"
+    packet.canonical === true && packet.degraded !== true && !!packet.workpoint_id &&
+    !["partial", "rejected_scope_mismatch", "scope_mismatch", "not_found", "revoked", "failed", "blocked"].includes(packet.status)
   ) {
     getAttachmentRuntime().continuityId = persistedContinuityId;
     setActiveWorkpointPacket(
@@ -3820,12 +3820,14 @@ export function adoptPersistedContinuityForSession(data: any, eventSessionId: st
     );
     setActiveWorkpointSummary(String(data?.activeWorkpointSummary || ""));
     getAttachmentRuntime().lastWorkpointUpdate = Date.now();
+    return true;
   } else {
     getAttachmentRuntime().activeFrameGoal = null;
     getAttachmentRuntime().activeFrameTitle = null;
     setLastTrajectoryClarity(null);
     setActiveWorkpointPacket(null);
     setActiveWorkpointSummary("");
+    return false;
   }
 }
 
@@ -4262,6 +4264,8 @@ function compactWorkpointPacket(packet: any): any {
     // Never substitute the caller's session or the adapter's display stamp.
     session_id: packet?.session_id || packet?.session_identity?.pi_session_id || packet?.session_identity?.session_frame_key || null,
     status: packet?.status || null,
+    degraded: packet?.degraded === true,
+    working_subpath_id: packet?.working_subpath_id || packet?.session_identity?.working_subpath_id || null,
     workpoint_id: workpoint.workpoint_id || packet?.workpoint_id || null,
     revision: workpoint.revision || packet?.revision || null,
     checkpoint_id: workpoint.checkpoint_id || packet?.checkpoint_id || null,
@@ -4272,7 +4276,9 @@ function compactWorkpointPacket(packet: any): any {
     next_slice: trimPersistText(workpoint.next_slice || packet?.next_slice || ""),
     blockers: Array.isArray(workpoint.blockers) ? workpoint.blockers.slice(0, 8) : [],
     evidence_refs: Array.isArray(workpoint.evidence_refs) ? workpoint.evidence_refs.slice(0, 12) : [],
-    canonical: packet?.canonical === true,
+    canonical: packet?.canonical === true && workpoint.canonical !== false &&
+      [packet.session_id, packet.session_identity?.pi_session_id, packet.session_identity?.session_frame_key]
+        .every(id => !id || id === (packet.session_id || packet.session_identity?.pi_session_id || packet.session_identity?.session_frame_key)),
   };
 }
 
@@ -4476,7 +4482,7 @@ export function persistState(options?: { immediate?: boolean }): void {
 
   if (semanticChanged) {
     const revision = getAttachmentRuntime().persistRevision + 1;
-    let sidecar: { key: string; bytes: number };
+    let sidecar: ReturnType<typeof writeRecoverySidecar>;
     try {
       sidecar = writeRecoverySidecar(recoveryState, semanticDigest, revision);
     } catch (error) {
@@ -4491,7 +4497,7 @@ export function persistState(options?: { immediate?: boolean }): void {
     }
 
     getAttachmentRuntime().lastPersistHash = semanticDigest;
-    getAttachmentRuntime().persistRevision = revision;
+    getAttachmentRuntime().persistRevision = sidecar.revision;
     getAttachmentRuntime().lastPersistSidecarKey = sidecar.key;
     getAttachmentRuntime().lastPersistSidecarBytes = sidecar.bytes;
     getAttachmentRuntime().pendingPersistAnchor = true;
@@ -5019,9 +5025,12 @@ export function setActiveWorkpointSummary(summary: string): void {
 /** PI-04: Get lastTrajectoryClarity from the typed scope store only. */
 function currentTrajectoryCacheKey(): string {
   const caller = currentAttachmentKey();
-  return caller?.workstream.root_scope.scope_kind === "project"
-    ? JSON.stringify([caller, verifiedResumeCheckout(getAttachmentRuntime())?.id || "primary"])
-    : "";
+  const runtime = getAttachmentRuntime();
+  const checkout = verifiedResumeCheckout(runtime);
+  return caller?.workstream.root_scope.scope_kind === "project" && checkout &&
+    caller.session_id === runtime.sessionFrameKey && caller.workstream.continuity_id === runtime.continuityId &&
+    normalizeProjectRoot(caller.workstream.root_scope.root_path) === normalizeProjectRoot(checkout.projectRoot)
+    ? JSON.stringify([caller, checkout.id]) : "";
 }
 
 export function getLastTrajectoryClarity(): Record<string, any> | null {
@@ -5062,15 +5071,9 @@ function trajectorySnapshotMatchesStore(snapshot: Record<string, any>, store: Ty
   ) {
     return false;
   }
-  if (snapshot?.fallback_prior_project_trajectory === true) {
-    const sourceContinuity = String(snapshot?.fallback_source_continuity_id || "").trim();
-    return Boolean(
-      receipt?.status === "verified_same_project_fallback" &&
-        sourceContinuity &&
-        sourceContinuity !== store.identity.continuityId &&
-        String(receipt?.continuity_id || "").trim() === sourceContinuity
-    );
-  }
+  if (snapshot?.fallback_prior_project_trajectory === true ||
+      (snapshot?.caller_cache_key && snapshot.caller_cache_key !== currentTrajectoryCacheKey()) ||
+      (projectIdentity.continuity_id && projectIdentity.continuity_id !== continuityId)) return false;
   return (
     receipt?.status === "verified_exact" &&
     String(receipt?.continuity_id || "").trim() === store.identity.continuityId

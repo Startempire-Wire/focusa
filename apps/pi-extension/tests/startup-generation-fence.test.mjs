@@ -20,7 +20,7 @@ function healthFixture() {
   } };
   const run = loadSourceSection('session.ts',
     '    const lifecycleGeneration = healthLifecycle.begin();',
-    '    let persistedBindingRoot = "";', {
+    '    const recovery = nativeRecoveryForSession(entries, eventSessionId);', {
       healthLifecycle: guard, getAttachmentRuntime: () => runtime,
       pi: { getFlag: () => false }, ctx, event: { reason: 'resume' },
       clearPublishedAttachmentEnvironment() {}, adoptPiProjectRoot: root => root,
@@ -41,7 +41,7 @@ function bindingFixture() {
     '    const previousBindingDecision = currentProjectBindingDecision(eventSessionId);', {
       healthLifecycleIsCurrent: () => guard.isCurrent(generation),
       getAttachmentRuntime: () => ({ projectBindingTelemetry: { startup_count: 0 } }),
-      ctx: { cwd: root }, persistedBindingRoot: '',
+      ctx: { cwd: root }, persistedBindingRoot: '', recovery: null, persistedBindingDecision: null,
       resolvePiProjectRootCandidate: () => ({ projectRoot: root, candidates: [], confidenceScore: 1, markers: [] }),
       focusaFetch: async () => { entered.resolve(); await reply.promise; return { binding_decision: { selected_project_root: root } }; },
       normalizeProjectRoot: root => String(root || ''),

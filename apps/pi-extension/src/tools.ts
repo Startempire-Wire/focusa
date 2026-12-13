@@ -36,8 +36,10 @@ import { Type } from "@sinclair/typebox";
 import { createHash } from "crypto";
 import { statSync } from "node:fs";
 import { userInfo } from "node:os";
+import { attachmentKeysEqual } from "./background-progress.js";
 import {
   BackgroundJobToolError,
+  backgroundCommandArgv,
   dispatchBackgroundJob,
   readBackgroundJobs,
 } from "./background-job-tools.js";
@@ -56,32 +58,92 @@ function backgroundJobErrorDetails(error: unknown) {
   };
 }
 
+// A receipt may survive the Pi process. Historical records are evidence only,
+// never an attachment, an execution grant, or a reason to replay an action.
+function receiptOrigin(caller: ReturnType<typeof currentAttachmentKey>, other: any) {
+  if (!caller || !other?.instance_id || !other.session_id || !other.attachment_id) return null;
+  if (attachmentKeysEqual(caller, other)) return "current";
+  return attachmentKeysEqual({ ...caller, instance_id: other.instance_id }, other) ? "prior_instance" : null;
+}
+
+async function reconcileDispatchFailure(
+  caller: ReturnType<typeof currentAttachmentKey>, base: string,
+  requested: { name: string; command: string; cwd: string }[],
+) {
+  const unresolved = (state: string) => requested.map(() => ({ state, candidates: [] }));
+  if (!caller || !projectAttachmentEnvironment(caller)) return unresolved("attachment_unverified");
+  try {
+    const ledger = await readBackgroundJobs(base, undefined, url => fetch(url, { signal: AbortSignal.timeout(4000) }));
+    if (!attachmentKeysEqual(caller, currentAttachmentKey())) return unresolved("attachment_changed");
+    if (ledger.status !== "ok" || !Array.isArray(ledger.jobs)) return unresolved("ledger_unverified");
+    const rows = ledger.jobs;
+    return requested.map(request => {
+      const command = backgroundCommandArgv(request.command).join(" ");
+      const candidates = rows.flatMap(job => {
+        const origin = receiptOrigin(caller, job?.attachment);
+        if (!origin || job.name !== request.name || job.cwd !== request.cwd || job.command !== command ||
+            typeof job.job_id !== "string" || !job.job_id) return [];
+        return [{ job_id: job.job_id, origin, status: job.status, exit_code: job.exit_code }];
+      });
+      return { state: candidates.length ? "matching_history_review_required" : "no_matching_receipt", candidates: candidates.slice(0, 5) };
+    });
+  } catch {
+    return unresolved("ledger_unavailable");
+  }
+}
+
+async function continuationFrontier(root: string, continuity: string, workpointId: string,
+  readGate: (path: string) => Promise<{ ok: boolean; body: any }>) {
+  const query = new URLSearchParams({ project_root: root, continuity_id: continuity, trigger: "session_continue", projection: "short" });
+  const response = await readGate(`/project/north-star-gate?${query.toString()}`);
+  const gate = canonicalDaemonNorthStarReadiness(response.ok, response.body, root, continuity);
+  const link = response.body?.workpoint_linkage;
+  if (!gate.ready) return gate.reason;
+  if (!response.body?.projection) return "trajectory_projection_missing";
+  if (gate.reconcile || link?.status !== "linked" || link.frontier_status !== "ready") return "frontier_reconciliation_required";
+  if (link.workpoint_id !== workpointId || link.project_root !== root || link.continuity_id !== continuity) return "frontier_scope_mismatch";
+  return "verified";
+}
+
 function qualifyContinuation(
   response: any, caller: ReturnType<typeof currentAttachmentKey>, target: ReturnType<typeof buildProjectWorkstreamKey>,
-  sessionId: string, subpath: string, currentSubpath: string,
+  sessionId: string, subpath: string, checkout: ReturnType<typeof verifiedResumeCheckout>,
 ) {
   const body = response?.body;
   const packet = body?.resume_packet;
   const work = packet?.workpoint || packet;
   const recovered = response?.ok === true && body?.canonical === true && !!work?.workpoint_id &&
-    ![body?.status, packet?.status, work?.status].some(status => ["partial", "not_found", "rejected_scope_mismatch"].includes(status)) &&
+    [body, packet, work, body.resume_packet_v2].every(item => item?.degraded !== true && item?.canonical !== false &&
+      !["partial", "not_found", "rejected_scope_mismatch", "scope_mismatch", "blocked", "revoked", "failed"].includes(item?.status)) &&
     [packet, work].every(item => item?.canonical !== false &&
       (item?.project_root === undefined || item.project_root === target.root_scope.root_path) &&
       (item?.continuity_id === undefined || item.continuity_id === target.continuity_id)) &&
     (work.project_root ?? packet.project_root) === target.root_scope.root_path &&
     (work.continuity_id ?? packet.continuity_id) === target.continuity_id;
   const attached = recovered && !!sessionId && caller?.session_id === sessionId &&
-    sameWorkstream(caller.workstream, target) && subpath === currentSubpath;
+    sameWorkstream(caller.workstream, target) && !!checkout && checkout.projectRoot === target.root_scope.root_path &&
+    subpath === checkout.id && workpointMatchesCheckout(work, checkout.id, checkout.primary) &&
+    (packet === work || (!packet.working_subpath_id && !packet.session_identity) ||
+      workpointMatchesCheckout(packet, checkout.id, checkout.primary));
   return { record_recovered: recovered, attached,
     reason: !recovered ? "resume_record_unverified" : !attached ? "attachment_reconciliation_required" : null };
 }
 
-function backgroundJobFailureResult(action: string, error: unknown) {
+function backgroundJobFailureResult(action: string, error: unknown, reconciliation?: { state: string; candidates: unknown[] }) {
   const details = backgroundJobErrorDetails(error);
-  if (action === "Background job dispatch" && (details.failure_class === "north_star_admission_blocked" || /\bNORTH_STAR_ADMISSION_BLOCKED\b/.test(details.message))) {
-    return toolResult(false, "dispatch_refused",
-      "Job not started: NORTH_STAR_ADMISSION_BLOCKED. Reconcile the current attachment and pending receipts before retrying. This refusal applies to dispatch only; continue independent authorized work without requesting renewed permission.",
-      { failure_class: "north_star_admission_blocked", operation: "background_job_dispatch", next_tools: northStarRecoveryTools() });
+  if (action === "Background job dispatch") {
+    const missing = details.failure_class === "attachment_scope_missing";
+    const refused = missing || details.failure_class === "north_star_admission_blocked" || /\bNORTH_STAR_ADMISSION_BLOCKED\b/.test(details.message);
+    const code = missing ? "attachment_scope_missing" : refused ? "north_star_admission_blocked" : details.failure_class;
+    const conflict = details.exit_code === 409 || /\b(?:HTTP(?:\/\d\.\d)?\s+|status[:= ]+)409\b/i.test(details.message);
+    const summary = refused ? `Job not started: ${code.toUpperCase()}.` : "No confirmed dispatch receipt; job state unknown.";
+    const evidence = reconciliation ? ` Ledger: ${reconciliation.state.replaceAll("_", " ")}.` : "";
+    return toolResult(false, refused ? "dispatch_refused" : "blocked",
+      `${conflict ? "HTTP 409 on background dispatch. " : ""}${summary}${evidence} Verify the current attachment and reconcile existing job receipts before retrying. This applies to dispatch only; continue independent authorized work without requesting renewed permission.`,
+      { failure_class: code, operation: "background_job_dispatch", operation_admission: refused ? "refused" : "unknown",
+        ...(conflict ? { http_status: 409 } : {}), job_completed: refused ? false : null,
+        receipt_reconciliation: reconciliation ?? { state: "required", candidates: [] }, retry_safe: false,
+        next_tools: ["focusa_bg_status", ...northStarRecoveryTools()] });
   }
   return toolResult(false, "blocked", `${action} failed: ${details.message}`, details);
 }
@@ -176,10 +238,10 @@ import {
 } from "./scoped-state.js";
 import {
   captureResumeRequest, evaluateResumeRequest, isResumeRequestCurrent,
-  readResumeWithPrimaryCompatibility, repairPrepareMarker, stampResumeRequest, verifiedResumeCheckout,
+  readResumeWithPrimaryCompatibility, repairPrepareMarker, stampResumeRequest, verifiedResumeCheckout, workpointMatchesCheckout,
 } from "./workpoint-request-binding.js";
 import { projectBindingAllowsDurableWrites, reconcileProjectBindingDecision } from "./project-binding.js";
-import { resolveCanonicalMarkerProjectRoot } from "./project-identity-working-context.js";
+import { operationRecovery, resolveCanonicalMarkerProjectRoot, resolveProjectIdentityLookupCwd } from "./project-identity-working-context.js";
 import { publishScopedStateChange } from "./scoped-surface-refresh.js";
 import { modelVisibleDiscoveryPayload as renderDiscoveryPayload } from "./tool-discovery-visible.js";
 import { projectEntitlementDecision, type EntitlementDecisionV1 } from "./entitlement-policy-adapter.js";
@@ -1029,6 +1091,22 @@ function cachedToolTrajectoryLadder(
     normalizeToolTrajectoryLadder(getLastTrajectoryClarity(), "pi_state.lastTrajectoryClarity"),
   ];
   return candidates.find(toolTrajectoryLadderMatchesCaller) || null;
+}
+
+function projectCardMatchesCaller(body: any, caller: ReturnType<typeof currentAttachmentKey>, checkout: ReturnType<typeof verifiedResumeCheckout>): boolean {
+  const scope = body?.context_scope;
+  if (!caller || caller.workstream.root_scope.scope_kind !== "project" || !checkout ||
+      body?.schema !== "focusa.project_card.v1" || scope?.schema !== "focusa.project_card_context_scope.v1" ||
+      !scope.session_id || scope.session_id !== caller.session_id || scope.working_subpath_id !== checkout.id ||
+      scope.continuity_id !== caller.workstream.continuity_id ||
+      scope.project_root !== caller.workstream.root_scope.root_path || scope.project_root !== checkout.projectRoot ||
+      body.project_identity?.project_root !== scope.project_root) return false;
+  const frames = body.prior_session_context?.recent_frames ?? [];
+  const outcomes = body.prior_session_context?.recent_algorithm_outcomes ?? [];
+  if (!Array.isArray(frames) || !Array.isArray(outcomes)) return false;
+  return [...frames, ...outcomes, body.trajectory, body.active_workpoint].every(record => record == null ||
+    (record.project_root === scope.project_root && record.continuity_id === scope.continuity_id &&
+      !record.fallback_prior_project_trajectory));
 }
 
 function formatToolTrajectoryLadderSummary(ladder: Record<string, unknown>): string {
@@ -2065,11 +2143,13 @@ function projectRootConfirmationGate(projectRoot: string, explicitProjectRoot?: 
   if (explicitProjectRoot || !projectRootConfirmationRequired(projectRoot)) return null;
   const resolution = getLastProjectRootResolution();
   const candidates = resolution?.candidates || [];
+  const root = currentAttachmentKey()?.workstream.root_scope;
+  const recovery = operationRecovery("project scope check", root?.scope_kind === "project" ? root.root_path : undefined, projectRoot, "identity_unverified");
   return {
     content: [
       {
         type: "text",
-        text: `project root confirmation required → ${projectRootConfirmationSummary(projectRoot)}. Ask the operator to confirm the exact project_root before Focusa state writes.`,
+        text: `${projectRootConfirmationSummary(projectRoot)}. ${recovery.guidance}`,
       },
     ],
     details: {
@@ -2080,13 +2160,9 @@ function projectRootConfirmationGate(projectRoot: string, explicitProjectRoot?: 
       project_root: projectRoot,
       project_root_resolution: resolution,
       candidates,
-      next_tools: ["focusa_project_identity", "focusa_workpoint_checkpoint"],
-      next_actions: [
-        {
-          action_type: "operator_input_required",
-          prompt: "Confirm the exact existing project_root, choose new-project Genesis, or resume an authorized handoff.",
-        },
-      ],
+      recovery,
+      next_tools: recovery.next_tools,
+      next_actions: [{ action_type: "inspect_existing_project", prompt: recovery.guidance }],
     },
   } as any;
 }
@@ -2122,7 +2198,7 @@ function scopeRecoveryContext(
   const verifiedProject = projectIdentityVerifiedInPayload(body);
   const cont = continuityId ? ` continuity_id=${continuityId}` : "";
   return {
-    text: `scope recovery → ${verifiedProject ? "verified project, but " : ""}no canonical Focusa packet for project_root=${projectRoot}${cont}; operator steering is authority; create focusa_workpoint_checkpoint for this mission, then retry resume. Store verbose/build/process rules in focusa_scratch, not current_focus.`,
+    text: `scope recovery → ${verifiedProject ? "verified project, but " : ""}no canonical Focusa packet found for project_root=${projectRoot}${cont}. Reconcile the original session and Workstream before creating anything. Continue independent authorized work.`,
     details: {
       source,
       project_root: projectRoot,
@@ -2133,12 +2209,7 @@ function scopeRecoveryContext(
       definition_status: definitionStatus,
       failure_class: failureClass || null,
       operator_steering_is_authority: true,
-      safe_next_tools: [
-        "focusa_workpoint_checkpoint",
-        "focusa_scratch",
-        "focusa_project_verify",
-        "focusa_workpoint_resume",
-      ],
+      safe_next_tools: ["focusa_project_identity", "focusa_project_verify", "focusa_trajectory_view", "focusa_workpoint_resume"],
     },
   };
 }
@@ -3891,37 +3962,19 @@ pi.registerTool({
     expiresAt: string;
   };
   const localWriterId = `pi-${process.pid}`;
-  const workLoopLeases = new Map<string, WorkLoopWriterLease>();
-
-  function workLoopLeaseKey(): string {
-    const root = resolvePiProjectRoot(getSessionCwd() || process.cwd());
-    const continuity = getContinuityId() || ensureContinuityId(root) || "unbound";
-    return `${root}|${continuity}`;
-  }
-
-  function rememberWorkLoopLease(body: any): WorkLoopWriterLease | null {
-    if (!body?.writer_id && compatibleWorkLoopStatusState(body) === "unsupported") return null;
-    const writerId = String(body?.writer_id || body?.execution_partition?.writer_key || "").trim();
-    const fencingToken = Number(body?.fencing_token ?? body?.execution_partition?.fencing_token);
-    const expiresAt = String(body?.lease_expires_at || body?.execution_partition?.lease_expires_at || "");
-    if (!writerId || !Number.isSafeInteger(fencingToken) || fencingToken <= 0 || !expiresAt) return null;
-    const lease = { writerId, fencingToken, expiresAt };
-    workLoopLeases.set(workLoopLeaseKey(), lease);
-    return lease;
-  }
+  // Writer leases are task- and checkout-specific. A project/continuity cache
+  // cannot establish that the current assignment still owns a fencing token.
 
   async function preferredWriterId(): Promise<string> {
     return localWriterId;
   }
 
   async function currentWorkLoopLease(): Promise<WorkLoopWriterLease | null> {
-    const cached = workLoopLeases.get(workLoopLeaseKey());
-    if (cached && cached.writerId === localWriterId && Date.parse(cached.expiresAt) > Date.now())
-      return cached;
+    const caller = currentAttachmentKey();
+    if (!caller) return null;
     const status = await focusaFetchDetailed("/work-loop/status?summary_only=true");
-    const lease = currentWorkLoopWriterLease(status.body, localWriterId);
-    if (lease) workLoopLeases.set(workLoopLeaseKey(), lease);
-    return lease;
+    if (!status.ok || currentAttachmentKey() !== caller) return null;
+    return currentWorkLoopWriterLease(status.body, localWriterId);
   }
 
   function writerLeaseHeaders(writerId: string, lease: WorkLoopWriterLease | null): Record<string, string> {
@@ -3940,27 +3993,24 @@ pi.registerTool({
     return writerLeaseHeaders(localWriterId, lease);
   }
 
-  function firstBdReadyIdFromText(text: string): string | null {
-    const t = String(text || "");
-    const m = t.match(/\b([a-z0-9]+-[a-z0-9]+(?:\.[0-9]+)?)\b/i);
-    return m ? m[1] : null;
-  }
-
   async function inferRootWorkItemId(explicit?: string): Promise<string | null> {
     const direct = String(explicit || "").trim();
     if (direct) return direct;
-
-    const status = await focusaFetchDetailed("/work-loop/status?summary_only=true");
-    const currentTask = String(status.body?.current_task?.work_item_id || "").trim();
-    if (currentTask) return currentTask;
-
-    try {
-      const { execSync } = require("child_process");
-      const out = String(execSync("bd ready", { stdio: ["ignore", "pipe", "ignore"] }) || "");
-      return firstBdReadyIdFromText(out);
-    } catch {
-      return null;
-    }
+    const caller = currentAttachmentKey();
+    const checkout = verifiedResumeCheckout(getAttachmentRuntime());
+    if (!caller || !checkout || caller.workstream.root_scope.scope_kind !== "project") return null;
+    const root = caller.workstream.root_scope.root_path;
+    const continuity = caller.workstream.continuity_id;
+    const query = new URLSearchParams({ project_root: root, continuity_id: continuity, working_subpath_id: checkout.id });
+    const result = await focusaFetchDetailed(`/workpoint/current?${query}`);
+    const body = result.body;
+    const active = body?.workpoint;
+    if (!result.ok || currentAttachmentKey() !== caller || verifiedResumeCheckout(getAttachmentRuntime())?.id !== checkout.id ||
+        body?.canonical !== true || body.status !== "active" || body.scope?.scope_status !== "verified" ||
+        body.project_root !== root || body.continuity_id !== continuity || !body.workpoint_id ||
+        active?.workpoint_id !== body.workpoint_id || active.canonical !== true || active.status !== "active" ||
+        active.project_root !== root || active.continuity_id !== continuity || active.working_subpath_id !== checkout.id) return null;
+    return typeof active.work_item_id === "string" ? active.work_item_id.trim() || null : null;
   }
 
   pi.registerTool({
@@ -3977,7 +4027,9 @@ pi.registerTool({
         (body.active_writer === null || (typeof body.active_writer === "string" && body.active_writer.trim().length > 0));
       const activeWriter = writerObserved ? String(body.active_writer ?? "none") : "unverified";
       const status = String(body.status || body.current_task?.status || "unknown");
-      const text = `work-loop writer-status → active_writer=${activeWriter} status=${status} observation=read_only`;
+      const text = body.operation_scope === "work_loop_control_only"
+        ? `No matching execution loop (${body.code}). ${body.next_step_hint}`
+        : `work-loop writer-status → active_writer=${activeWriter} status=${status} observation=read_only`;
       return {
         content: [{ type: "text", text }],
         details: {
@@ -4038,7 +4090,9 @@ pi.registerTool({
         content: [
           {
             type: "text",
-            text: `Work-loop summary: ${statusText} (enabled=${enabled ? "yes" : "no"}) active_writer=${activeWriter} budget_remaining=${budget} replay=not_checked_hot_path`,
+            text: loopStatus.operation_scope === "work_loop_control_only"
+              ? `No matching execution loop (${loopStatus.code}). ${loopStatus.next_step_hint}`
+              : `Work-loop summary: ${statusText} (enabled=${enabled ? "yes" : "no"}) active_writer=${activeWriter} budget_remaining=${budget} replay=not_checked_hot_path`,
           },
         ],
         details: {
@@ -4152,6 +4206,9 @@ pi.registerTool({
 
       if (action === "on") {
         const rootWorkItemId = await inferRootWorkItemId(root_work_item_id);
+        if (!rootWorkItemId) return toolResult(false, "scope_mismatch",
+          "Enable not sent: verify the current project's active Workpoint and task or specify its exact root task.",
+          { request_sent: false, operation: "work_loop_enable", next_tools: ["focusa_workpoint_resume"] });
         const payload = {
           preset: preset || getAttachmentRuntime().cfg?.workLoopPreset || "balanced",
           root_work_item_id: rootWorkItemId || undefined,
@@ -4181,7 +4238,6 @@ pi.registerTool({
           headers: { ...writerLeaseHeaders(writerId, null), "x-focusa-approval": "approved" },
           body: JSON.stringify(payload),
         });
-        if (res.ok) rememberWorkLoopLease(res.body);
         return {
           content: [
             {
@@ -4254,10 +4310,6 @@ pi.registerTool({
             : {}),
         }),
       });
-      if (res.ok) {
-        if (action === "stop") workLoopLeases.delete(workLoopLeaseKey());
-        else rememberWorkLoopLease(res.body);
-      }
       return {
         content: [
           {
@@ -4392,7 +4444,7 @@ pi.registerTool({
             status: 422,
             response: {
               error:
-                "parent_work_item_id required when no current_task is active and no bd ready item is available",
+                "parent_work_item_id required when the exact active Workpoint has no verified task",
             },
           },
         };
@@ -5069,13 +5121,10 @@ pi.registerTool({
   async execute(_id: any, params: any) {
     const runtime = getAttachmentRuntime();
     const cwd = params.cwd || runtime?.sessionCwd || process.cwd();
+    const caller = currentAttachmentKey();
+    const request = { name: String(params.name), command: String(params.command), cwd };
     try {
-      const receipt = await dispatchBackgroundJob({
-        name: String(params.name),
-        command: String(params.command),
-        cwd,
-        env: projectAttachmentEnvironment(currentAttachmentKey()),
-      });
+      const receipt = await dispatchBackgroundJob({ ...request, env: projectAttachmentEnvironment(caller) });
       return toolResult(
         true,
         "dispatched",
@@ -5083,11 +5132,13 @@ pi.registerTool({
         {
           receipt,
           cwd,
+          operation_admission: "admitted", job_completed: false,
           delivery: "background_job_completion SSE notification (front terminal)",
         }
       );
     } catch (error) {
-      return backgroundJobFailureResult("Background job dispatch", error);
+      const [review] = await reconcileDispatchFailure(caller, runtime?.cfg?.focusaApiBaseUrl || "http://127.0.0.1:8787/v1", [request]);
+      return backgroundJobFailureResult("Background job dispatch", error, review);
     }
   },
 });
@@ -5153,30 +5204,31 @@ pi.registerTool({
         failure_class: "validation_rejected",
       });
     }
+    const caller = currentAttachmentKey();
+    const requests = jobs.map((job: any) => ({ name: String(job.name), command: String(job.command), cwd: job.cwd || runtime?.sessionCwd || process.cwd() }));
     const outcomes = await Promise.allSettled(
-      jobs.map(async (job: any) => {
-        const cwd = job.cwd || runtime?.sessionCwd || process.cwd();
+      requests.map(async (job: typeof requests[number]) => {
+        const { cwd } = job;
         return dispatchBackgroundJob({
-          name: String(job.name),
-          command: String(job.command),
-          cwd,
-          env: projectAttachmentEnvironment(currentAttachmentKey()),
+          ...job,
+          env: projectAttachmentEnvironment(caller),
         }).then((receipt) => ({ receipt, cwd }));
       })
     );
     const dispatched = outcomes.flatMap((outcome) =>
       outcome.status === "fulfilled" ? [outcome.value] : []
     );
-    const failures = outcomes.flatMap((outcome, index) =>
-      outcome.status === "rejected"
-        ? [{ name: String(jobs[index]?.name || `job-${index + 1}`), ...backgroundJobErrorDetails(outcome.reason) }]
-        : []
-    );
-    if (failures.length > 0) {
+    const rejected = outcomes.flatMap((outcome, index) => outcome.status === "rejected" ? [{ index, error: outcome.reason }] : []);
+    if (rejected.length > 0) {
+      const reviews = await reconcileDispatchFailure(caller, runtime?.cfg?.focusaApiBaseUrl || "http://127.0.0.1:8787/v1", rejected.map(({ index }) => requests[index]));
+      const failures = rejected.map(({ index, error }, i) => {
+        const failure = backgroundJobFailureResult("Background job dispatch", error, reviews[i]);
+        return { index, ...failure.details.data as Record<string, unknown> };
+      });
       return toolResult(
         false,
         dispatched.length > 0 ? "partial_dispatch" : "blocked",
-        `${dispatched.length}/${jobs.length} background jobs dispatched; ${failures.length} failed before a durable receipt.`,
+        `${dispatched.length}/${jobs.length} dispatches confirmed; ${failures.length} unconfirmed or refused. Review receipt checks before retrying; continue independent authorized work.`,
         { dispatched, failures }
       );
     }
@@ -5200,19 +5252,27 @@ pi.registerTool({
   }),
   async execute(_id: any, params: any) {
     const base = getAttachmentRuntime()?.cfg?.focusaApiBaseUrl || "http://127.0.0.1:8787/v1";
+    const caller = currentAttachmentKey();
+    const withheld = () => toolResult(false, "scope_unverified", "Job receipts withheld: verify this session attachment. This lookup does not determine admission or completion.", { job_completed: null });
+    if (!projectAttachmentEnvironment(caller)) return withheld();
     try {
       const body = await readBackgroundJobs(base, params.job_id);
+      if (!attachmentKeysEqual(caller, currentAttachmentKey()) || body.status !== "ok") return withheld();
       if (params.job_id) {
         const job = body.job as Record<string, unknown>;
+        const origin = receiptOrigin(caller, job.attachment);
+        if (!origin || job.job_id !== params.job_id) return withheld();
+        const historical = origin === "prior_instance";
+        const visible = historical ? { job_id: job.job_id, status: job.status, exit_code: job.exit_code } : job;
         return toolResult(
           true,
           "ok",
-          `Background job ${params.job_id}: ${String(job.status || "unknown")}.`,
-          body
+          `Background job ${params.job_id}: ${String(job.status || "unknown")}.${historical ? " Historical receipt only; current operation admission not checked." : ""}`,
+          { job: visible, origin, job_completed: job.status === "completed" && job.exit_code === 0 }
         );
       }
-      const jobs = body.jobs as unknown[];
-      return toolResult(true, "ok", `${jobs.length} background jobs in the durable ledger.`, body);
+      const jobs = (body.jobs as Record<string, unknown>[]).filter(job => attachmentKeysEqual(caller, job?.attachment));
+      return toolResult(true, "ok", `${jobs.length} background jobs for this attachment. Check known prior job IDs separately before replay.`, { jobs });
     } catch (error) {
       return backgroundJobFailureResult("Background job status", error);
     }
@@ -5351,11 +5411,11 @@ pi.registerTool({
         );
       if (!sessionScopeSafe)
         recommendations.push(
-          "Session cwd is broad/unsafe; cd to the project folder or pass explicit project_root to project-aware tools."
+          "The launch folder is not a verified project. Inspect each requested root with focusa_project_identity in this session; continue independently permitted work."
         );
       if (projectRootNeedsConfirmation)
         recommendations.push(
-          "REQUIRED FIRST: project root confidence is below 90%; use interview/menu to ask the operator which candidate root is correct before Focusa writes."
+          "Inspect the named project's marker, Git and task history, then verify it in-session. Ask only if multiple plausible roots remain after inspection."
         );
       if (sessionScopeSafe && !projectRootNeedsConfirmation)
         recommendations.push(
@@ -5387,15 +5447,15 @@ pi.registerTool({
         const reason = workpoint.body?.reason || workpoint.body?.status || "no_canonical";
         if (workpointStatus === "not_found") {
           recommendations.push(
-            `Workpoint not_found (reason=${reason}). Run focusa_workpoint_checkpoint with project_root=<current> and continuity_id=<current> to create one before evidence or Focus State writes.`
+            `Workpoint not_found (reason=${reason}). Check the original project, session and continuity before any setup or replacement.`
           );
         } else if (workpointStatus === "blocked" || workpointStatus === "rejected_scope_mismatch") {
           recommendations.push(
-            `Workpoint ${workpointStatus} (reason=${reason}). Verify project scope with focusa_project_identity, then focusa_workpoint_checkpoint in the current scope before continuing.`
+            `Workpoint ${workpointStatus} (reason=${reason}). Verify the original scope and resume its Workpoint. Continue independent authorized work.`
           );
         } else {
           recommendations.push(
-            `No canonical active Workpoint (status=${workpointStatus}, reason=${reason}); run focusa_project_identity then focusa_workpoint_checkpoint/resume before evidence or Focus State writes.`
+            `No canonical active Workpoint (status=${workpointStatus}, reason=${reason}); reconcile identity and scoped resume before evidence or Focus State writes.`
           );
         }
       }
@@ -5417,7 +5477,7 @@ pi.registerTool({
             ? ["focusa_resource_mode"]
             : []),
           ...(!workpoint.ok || !workpointCanonical
-            ? ["focusa_project_identity", "focusa_workpoint_checkpoint", "focusa_workpoint_resume"]
+            ? ["focusa_project_identity", "focusa_project_verify", "focusa_workpoint_resume"]
             : []),
           ...(contractDrift.drift_detected ? ["focusa_agent_runtime_doctor"] : []),
         ])
@@ -5426,9 +5486,8 @@ pi.registerTool({
         !sessionScopeSafe || projectRootNeedsConfirmation
           ? [
               {
-                action_type: "operator_input_required",
-                prompt:
-                  "Confirm the exact existing project_root, choose new-project Genesis, or resume an authorized handoff.",
+                action_type: "inspect_existing_project",
+                prompt: "Inspect existing project evidence and reconcile the requested scope before setup. Ask only about unresolved ambiguity.",
               },
             ]
           : [];
@@ -5777,10 +5836,13 @@ pi.registerTool({
         remote_deploy_root?: string;
       };
       const query = new URLSearchParams();
-      const ambientCwd = normalizeProjectRoot(p.cwd || process.cwd());
-      const markerProjectRoot = resolveCanonicalMarkerProjectRoot(ambientCwd);
-      const requestCwd = p.cwd || (markerProjectRoot ? ambientCwd : getSessionCwd() || process.cwd());
+      const lookupCaller = currentAttachmentKey();
       const requestedProjectRoot = normalizeProjectRoot(p.project_root);
+      const ambientCwd = normalizeProjectRoot(p.cwd || process.cwd());
+      const requestCwd = p.cwd || (requestedProjectRoot
+        ? resolveProjectIdentityLookupCwd({projectRoot: requestedProjectRoot, ambientCwd, persistedIdentity: getLastProjectIdentity()})
+        : resolveCanonicalMarkerProjectRoot(ambientCwd) ? ambientCwd : getSessionCwd() || process.cwd());
+      const markerProjectRoot = p.remote_host ? "" : resolveCanonicalMarkerProjectRoot(requestCwd);
       const authorityProjectRoot = normalizeProjectRoot(
         markerProjectRoot && requestedProjectRoot === ambientCwd
           ? markerProjectRoot
@@ -5850,6 +5912,18 @@ pi.registerTool({
         } as any;
       }
       const identity = body.project_identity || {};
+      const lookupRoot = lookupCaller?.workstream.root_scope;
+      const lookupTarget = requestedProjectRoot || normalizeProjectRoot(p.cwd) || authorityProjectRoot;
+      const lookupMismatch = !!requestedProjectRoot && ![identity.project_root,identity.active_worktree_root,identity.canonical_parent_root]
+        .some(path => normalizeProjectRoot(path) === requestedProjectRoot);
+      if (!result.ok || lookupMismatch || body.binding_decision?.ambiguous || currentAttachmentKey() !== lookupCaller ||
+          !identity.project_root || ["missing", "not_found", "unverified", "mismatch"].includes(identity.status)) {
+        const recovery = operationRecovery("focusa_project_identity", lookupRoot?.scope_kind === "project" ? lookupRoot.root_path : undefined,
+          lookupTarget, result.status === 401 ? "authentication_required" : result.status === 403 ? "access_denied" : "identity_unverified");
+        return {content:[{type:"text",text:recovery.guidance}],details:{ok:false,canonical:false,status:"unverified",
+          endpoint:"/v1/project/identity", failure_class:body.failure_class || recovery.cause, recovery,
+          lookup_status:body.status, next_tools:recovery.next_tools, action_authority_for_current_ask:false}} as any;
+      }
       if (identity && Object.keys(identity).length) {
         // Guard: do not overwrite a verified in-session project identity with a different project's result.
         // After model switch, the session may already hold a valid identity. Overwriting it
@@ -6030,33 +6104,19 @@ pi.registerTool({
       if (p.remote_repo_remote) query.set("remote_repo_remote", p.remote_repo_remote);
       if (p.remote_workspace_kind) query.set("remote_workspace_kind", p.remote_workspace_kind);
       if (p.remote_deploy_root) query.set("remote_deploy_root", p.remote_deploy_root);
+      const caller = currentAttachmentKey();
+      const checkout = verifiedResumeCheckout(getAttachmentRuntime());
+      const stillAttached = () => currentAttachmentKey() === caller &&
+        verifiedResumeCheckout(getAttachmentRuntime())?.decision === checkout?.decision;
       const result = await focusaFetchDetailed(`/project/card?${query.toString()}`, { method: "GET" });
       const body = result.body || {};
+      const withheld = () => ({
+        content: [{ type: "text" as const, text: "Project card context withheld: verify the current session, Workstream and checkout before using historical context." }],
+        details: { ok: false, status: "advisory", canonical: false, advisory_only: true,
+          failure_class: "project_card_scope_unverified", next_tools: ["focusa_project_verify", "focusa_workpoint_resume"] },
+      });
+      if (!stillAttached() || (result.ok && !projectCardMatchesCaller(body, caller, checkout))) return withheld() as any;
       const continuityBeforeRecovery = getContinuityId();
-      const priorContinuityCounts = new Map<string, number>();
-      for (const frame of body.prior_session_context?.recent_frames || []) {
-        const candidate = String(frame?.continuity_id || "").trim();
-        if (candidate) priorContinuityCounts.set(candidate, (priorContinuityCounts.get(candidate) || 0) + 1);
-      }
-      const modalPriorContinuity = [...priorContinuityCounts.entries()]
-        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] || "";
-      const authoritativeFallbackContinuity = String(
-        body.trajectory_ladder?.fallback_source_continuity_id ||
-          body.prior_session_context?.trajectory_ladder?.fallback_source_continuity_id ||
-          body.prior_session_context?.fallback_source_continuity_id ||
-          modalPriorContinuity ||
-          ""
-      ).trim();
-      const inferredFallbackContinuity = String(
-        body.inferred_workpoint_candidate?.source_signals?.prior_session_workpath?.find(
-          (entry: any) => entry?.continuity_id
-        )?.continuity_id || ""
-      ).trim();
-      const recoveredContinuity =
-        authoritativeFallbackContinuity ||
-        (!continuityBeforeRecovery || continuityBeforeRecovery === "extension-bootstrap"
-          ? inferredFallbackContinuity
-          : "");
       const recoveredRoot = normalizeProjectRoot(
         body.project_identity?.canonical_parent_root || body.project_identity?.project_root
       );
@@ -6077,6 +6137,7 @@ pi.registerTool({
           failure_class: "temporal_projection_unavailable",
         };
       }
+      if (!stillAttached()) return withheld() as any;
       const bootstrap = body.bootstrap || {};
       const prediction = body.prediction || {};
       const ontology = body.ontology || {};
@@ -6162,12 +6223,12 @@ pi.registerTool({
           efficiency_summary: efficiency,
           crosswire_health: crosswire,
           continuity_recovery: {
-            candidate: recoveredContinuity || null,
+            candidate: null,
             project_root: recoveredRoot || null,
             before: continuityBeforeRecovery || null,
             adopted: continuityRecoveryAdopted,
             advisory_only: true,
-            transition_required: recoveredContinuity !== continuityBeforeRecovery,
+            transition_required: false,
             after: getContinuityId() || null,
           },
           prior_session_context: prior,
@@ -6271,7 +6332,8 @@ pi.registerTool({
         degraded: !result.ok,
         failure_class: body.failure_class || null,
         retry: { safe: result.ok, posture: result.ok ? "safe_retry" : "check_side_effects_first" },
-        side_effects: ["project_card_algorithm_outcome_append", "project_card_weight_update"],
+        side_effects: result.ok && body.status === "recorded"
+          ? ["project_card_algorithm_outcome_append", "project_card_weight_update"] : [],
         evidence_refs: payload.evidence_refs,
         next_tools: body.flywheel?.next_tools || [
           "focusa_project_card",
@@ -6466,6 +6528,9 @@ pi.registerTool({
         receipt_commit?: boolean;
       };
       const action = String(p.action || "status").toLowerCase();
+      const transferCaller = currentAttachmentKey();
+      const transferRuntime = getAttachmentRuntime();
+      const transferCheckout = verifiedResumeCheckout(transferRuntime);
       const sourceRootHint = String(
         p.source_scope?.root_path || p.source_scope?.project_root || p.project_root || getSessionCwd() || ""
       );
@@ -6497,7 +6562,7 @@ pi.registerTool({
         p.target_scope?.continuity_id || p.target_continuity_id || sourceContinuityId
       ).trim();
       const sourceWorkingSubpathId = String(
-        p.source_working_subpath_id || process.env.FOCUSA_WORKING_SUBPATH_ID || "primary"
+        p.source_working_subpath_id || transferCheckout?.id || process.env.FOCUSA_WORKING_SUBPATH_ID || "primary"
       ).trim();
       const targetWorkingSubpathId = String(p.target_working_subpath_id || sourceWorkingSubpathId).trim();
       const sourceScope = buildProjectWorkstreamKey(
@@ -6684,7 +6749,7 @@ pi.registerTool({
         const tq = scopedQueryParams(targetScope);
         tq.set("project_root", targetProjectRoot);
         tq.set("continuity_id", targetContinuityId);
-        tq.set("allow_prior_project_trajectory", "true");
+        tq.set("allow_prior_project_trajectory", "false");
         trajectory = await focusaFetchDetailed(`/trajectory/view?${tq.toString()}`, { method: "GET" });
       }
       if (action === "rollover" && targetCheckpoint?.ok && resume?.ok && resume.body?.canonical === true) {
@@ -6713,12 +6778,22 @@ pi.registerTool({
           transitionVerification?.ok &&
           transitionVerification.body?.transfer?.transition_receipt?.status === "target_resume_verified");
       // A successful saved-record lookup is not a switch of the live Pi session.
-      const continuation = action === "continue" ? qualifyContinuation(
-        resume, currentAttachmentKey(), targetScope, targetSessionId, targetWorkingSubpathId,
-        currentProjectBindingDecision()?.working_subpath_id || process.env.FOCUSA_WORKING_SUBPATH_ID || "primary"
-      ) : null;
+      const currentContinuation = () => {
+        const live = verifiedResumeCheckout(getAttachmentRuntime());
+        return qualifyContinuation(resume, transferCaller, targetScope, targetSessionId, targetWorkingSubpathId,
+          currentAttachmentKey() === transferCaller && getAttachmentRuntime() === transferRuntime &&
+            live?.decision === transferCheckout?.decision ? live : null);
+      };
+      let continuation = action === "continue" ? currentContinuation() : null;
+      let frontier = "not_checked";
+      if (continuation?.attached) {
+        const packet = resume.body.resume_packet;
+        frontier = await continuationFrontier(targetProjectRoot, targetContinuityId, (packet.workpoint || packet).workpoint_id, focusaFetchDetailed);
+        continuation = currentContinuation();
+        if (!continuation.attached) frontier = "attachment_changed";
+      }
       const ok =
-        (!continuation || continuation.attached) &&
+        (!continuation || (continuation.attached && frontier === "verified")) &&
         apiTransfer.ok &&
         cardRes.ok &&
         (action !== "save" || checkpoint?.ok) &&
@@ -6730,7 +6805,9 @@ pi.registerTool({
       const shortest = card.success_sequence?.shortest_path_to_success?.selected || {};
       const text = continuation && !continuation.attached
         ? `${continuation.record_recovered ? "Saved work recovered; current session not attached to its verified scope" : "No canonical saved work verified for this target"}. Reconcile the session before dependent actions. Continue independent authorized work; no renewed permission implied.`
-        : `session transfer ${action} → source=${projectRoot}/${sourceContinuityId} target=${targetProjectRoot}/${targetContinuityId} rollover=${rolloverAction} saved=${checkpoint?.ok === true} resume=${String(resume?.body?.status || resume?.status || "not_run")} inferred_wp=${String(inferred.current_action || "none")} shortest=${String(shortest.path_id || "unknown")}`;
+        : continuation
+          ? `Saved work recovered; current session attached. Live frontier: ${frontier}. ${ok ? "" : "Reconcile dependent work only; continue independent authorized work. "}Operation admission not checked; reconcile existing job receipts before dispatch.`
+          : `session transfer ${action} → source=${projectRoot}/${sourceContinuityId} target=${targetProjectRoot}/${targetContinuityId} rollover=${rolloverAction} saved=${checkpoint?.ok === true} resume=${String(resume?.body?.status || resume?.status || "not_run")} inferred_wp=${String(inferred.current_action || "none")} shortest=${String(shortest.path_id || "unknown")}`;
       const toolResult = (!continuation && card.details?.tool_result_v1) || {
         ok,
         status: ok ? "completed" : "blocked",
@@ -6738,8 +6815,8 @@ pi.registerTool({
         degraded: !ok,
         failure_class: ok
           ? null
-          : continuation?.reason || card.failure_class || resume?.body?.failure_class || checkpoint?.body?.failure_class || null,
-        retry: { safe: true, posture: "safe_retry" },
+          : continuation?.reason || (continuation && frontier !== "verified" ? frontier : null) || card.failure_class || resume?.body?.failure_class || checkpoint?.body?.failure_class || null,
+        retry: continuation && !ok ? { safe: false, posture: "reconcile_before_retry" } : { safe: true, posture: "safe_retry" },
         side_effects: checkpoint?.ok ? ["workpoint_checkpoint"] : [],
         evidence_refs: [p.checkpoint_ref, p.workpoint_packet_ref, p.compaction_packet_ref].filter(Boolean),
         next_tools: ["focusa_project_card", "focusa_workpoint_resume", "focusa_trajectory_view"],
@@ -6750,7 +6827,7 @@ pi.registerTool({
           ok,
           status: ok ? "completed" : "blocked",
           endpoint: "session_transfer_wrapper",
-          ...(continuation ? { continuation, operation_admission: "not_checked" } : {}),
+          ...(continuation ? { continuation, frontier, operation_admission: "not_checked", job_completed: null } : {}),
           action,
           rollover_action: rolloverAction,
           source_scope: sourceScope,
@@ -6847,15 +6924,15 @@ pi.registerTool({
         remote_workspace_kind?: string;
         remote_deploy_root?: string;
       };
+      const verifyCaller = currentAttachmentKey();
+      const verifyRoot = verifyCaller?.workstream.root_scope;
+      const attachedRoot = verifyRoot?.scope_kind === "project" ? verifyRoot.root_path : undefined;
+      const requestedRoot = normalizeProjectRoot(p.project_root || p.cwd);
       const payload = {
         ...p,
-        cwd: p.cwd || getSessionCwd() || process.cwd(),
-        persisted_project_root:
-          p.persisted_project_root ||
-          getActiveWorkpointPacket()?.scope?.project_root ||
-          getActiveWorkpointPacket()?.project_root ||
-          getLastProjectRootResolution()?.projectRoot ||
-          getLastProjectIdentity()?.project_root,
+        cwd: p.cwd || (requestedRoot ? resolveProjectIdentityLookupCwd({projectRoot:requestedRoot,
+          ambientCwd:process.cwd(), persistedIdentity:getLastProjectIdentity()}) : getSessionCwd() || process.cwd()),
+        persisted_project_root: p.persisted_project_root || (!requestedRoot || requestedRoot === attachedRoot ? attachedRoot : undefined),
       };
       const result = await focusaFetchDetailed("/project/verify", {
         method: "POST",
@@ -6903,8 +6980,36 @@ pi.registerTool({
         } as any;
       }
       const identity = body.project_identity || {};
-      const verified = body.verification?.verified === true;
-      const verifiedRoot = normalizeProjectRoot(identity.project_root || p.project_root || p.cwd);
+      const verifiedRoot = normalizeProjectRoot(identity.project_root);
+      const verified = result.ok && body.verification?.verified === true && !!verifiedRoot &&
+        !body.binding_decision?.ambiguous && body.status !== "blocked" && body.status !== "ambiguous_project_binding" &&
+        (!p.project_root || requestedRoot === verifiedRoot || requestedRoot === normalizeProjectRoot(identity.active_worktree_root));
+      const currentLookup = currentAttachmentKey() === verifyCaller &&
+        (!attachedRoot || (requestedRoot || attachedRoot) === attachedRoot ||
+          (verifiedRoot === attachedRoot && requestedRoot === normalizeProjectRoot(identity.active_worktree_root)));
+      // A negative check for the active project must still fence stale BOUND
+      // state. A failed lookup of a different project must never replace it.
+      const deniedCurrent = currentLookup && !verified && !!attachedRoot && !p.remote_host &&
+        (!verifiedRoot || verifiedRoot === attachedRoot);
+      if (deniedCurrent) {
+        const decision = reconcileProjectBindingDecision({
+          selectedProjectRoot: attachedRoot, selectedRootSafe: isProjectRootAuthoritySafe(attachedRoot),
+          continuityId: verifyCaller!.workstream.continuity_id, verificationCanonical: false,
+          verificationStatus: String(body.status || "unverified"), daemonAvailable: result.ok,
+          evidenceFreshness: "unknown", ambiguous: body.binding_decision?.ambiguous === true,
+          candidates: body.binding_candidates || [], previousDecision: currentProjectBindingDecision(),
+        });
+        setCurrentProjectBindingDecision(decision);
+      }
+      if (!verified || !currentLookup || (attachedRoot && verifiedRoot !== attachedRoot)) {
+        const recovery = operationRecovery("focusa_project_verify", attachedRoot, requestedRoot || verifiedRoot,
+          verified ? "scope_mismatch" : result.status === 401 ? "authentication_required" : result.status === 403 ? "access_denied" : "identity_unverified");
+        const observation = verified ? "Project verified for inspection only; current attachment unchanged. " : "";
+        return {content:[{type:"text",text:observation + recovery.guidance}], details:{ok:false,canonical:false,
+          status:verified ? "not_attached" : "unverified",endpoint:"/v1/project/verify",verified_for_lookup:verified,
+          failure_class:body.failure_class || (verified ? "scope_mismatch" : recovery.cause),recovery,
+          next_tools:recovery.next_tools,action_authority_for_current_ask:false}} as any;
+      }
       const bindingCandidates = Array.isArray(body.binding_candidates) ? body.binding_candidates : [];
       const selectedCandidate = bindingCandidates.find(
         (candidate: any) => normalizeProjectRoot(candidate?.project_root) === verifiedRoot
@@ -9688,8 +9793,9 @@ pi.registerTool({
         "workpoint_resume"
       );
       if (!res.ok && res.body?.failure_class === "hot_path_timeout") {
+        // A timeout is not a new checkpoint. Never relabel another request's
+        // packet with the selected scope or overwrite the recovery anchor.
         const fallback = stampWorkpointPacketForCurrentPiSession({
-          ...(getActiveWorkpointPacket() || {}),
           status: "timeout_preserved",
           canonical: false,
           degraded: true,
@@ -9697,28 +9803,12 @@ pi.registerTool({
           project_root: projectRoot,
           continuity_id: payload.continuity_id,
           session_id: payload.session_id,
-          mission:
-            getActiveWorkpointPacket()?.mission ||
-            getActiveWorkpointSummary() ||
-            "Workpoint resume timed out before a canonical packet was returned",
-          next_slice:
-            getActiveWorkpointPacket()?.next_slice ||
-            "Retry focusa_workpoint_resume after focusa_tool_doctor/resource_mode, or create a fresh focusa_workpoint_checkpoint from current operator/repo context.",
+          mission: "Workpoint resume timed out before a canonical packet was returned",
+          action_authority_for_current_ask: false,
+          next_slice: "Verify the current attachment, then retry the scoped read after diagnostics.",
           preserved_at: new Date().toISOString(),
-          next_step_hint:
-            "Retry focusa_workpoint_resume after focusa_tool_doctor/resource_mode; if no canonical packet exists, checkpoint the current mission before treating state as canonical.",
+          next_step_hint: "A timeout does not establish absence. Keep the assignment and continue independent authorized work.",
         });
-        setActiveWorkpointPacket(fallback);
-        setActiveWorkpointSummary(
-          `${String(fallback.mission || "Workpoint resume")} (noncanonical timeout fallback)`
-        );
-        getAttachmentRuntime().lastWorkpointUpdate = Date.now();
-        try {
-          getAttachmentRuntime().pi?.appendEntry("focusa-workpoint-timeout-fallback", fallback);
-        } catch {
-          /* best effort */
-        }
-        persistState();
         return {
           content: [{ type: "text", text: timeoutPreservedText("workpoint resume", "local fallback") }],
           details: {
@@ -9752,8 +9842,8 @@ pi.registerTool({
           : rejected
             ? [
                 `workpoint resume rejected: project_root mismatch (saved scope ≠ current scope).`,
-                `safe_recovery: run focusa_project_verify project_root=<current> then focusa_workpoint_checkpoint in the current project; do NOT retry unchanged.`,
-                `action_authority_for_current_ask=false; no executable next step until scope verified.`,
+                `safe_recovery: verify the current attachment and original project before repeating this read. Do not overwrite either scope.`,
+                `action_authority_for_current_ask=false for this packet; continue independent authorized work.`,
                 recovery?.text || "",
               ]
                 .filter(Boolean)
@@ -9807,13 +9897,8 @@ pi.registerTool({
             project_root: projectRoot,
             continuity_id: payload.continuity_id,
             safe_next_action:
-              "verify/rebind the current operator-indicated project, then checkpoint/resume a Workpoint in that corrected scope before file/API action",
-            next_tools: [
-              "focusa_project_verify",
-              "focusa_project_identity",
-              "focusa_workpoint_checkpoint",
-              "focusa_workpoint_resume",
-            ],
+              "Reconcile the original session, Workstream and checkout before dependent actions. This read does not bind a session. Continue independent authorized work.",
+            next_tools: ["focusa_project_verify", "focusa_north_star_gate", "focusa_workpoint_resume"],
             do_not_use: [
               "saved_scope_as_current_action_authority",
               "transcript_tail_as_authority",
@@ -9834,13 +9919,8 @@ pi.registerTool({
               project_root: projectRoot,
               continuity_id: payload.continuity_id,
               safe_next_action:
-                "create a fresh focusa_workpoint_checkpoint from the current operator ask, project root, target objects, verified evidence, blockers, and exact next action before treating continuation state as canonical",
-              next_tools: [
-                "focusa_project_identity",
-                "focusa_trajectory_view",
-                "focusa_workpoint_checkpoint",
-                "focusa_workpoint_resume",
-              ],
+                "Verify the original attachment and reconcile its trajectory and receipts. A missing or rejected read is not permission to replace the assignment. Continue independent authorized work.",
+              next_tools: ["focusa_project_identity", "focusa_trajectory_view", "focusa_workpoint_resume"],
               do_not_use: [
                 "transcript_tail_as_authority",
                 "cross_project_packets",

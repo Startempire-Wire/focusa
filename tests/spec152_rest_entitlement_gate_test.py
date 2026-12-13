@@ -21,6 +21,17 @@ requirements = module.requirements()
 assert len(requirements) >= 100, "too few descriptor-bound routes are governed"
 assert len({path for path, _, _ in requirements}) == len(requirements)
 requirement_map = {path: (feature, bucket) for path, feature, bucket in requirements}
+mission_controls = {
+    "/v1/project/north-star-gate", "/v1/shutdown", "/v1/sms/checkpoint",
+    "/v1/sms/otp/challenges", "/v1/sms/otp/inject", "/v1/sms/revoke", "/v1/sms/send",
+}
+workpoint_controls = {"/api/screenshot/settings", "/v1/turns/recent"}
+for path in mission_controls:
+    assert requirement_map[path] == ("focusa.core.mission", None), path
+for path in workpoint_controls:
+    assert requirement_map[path] == ("focusa.core.workpoint", None), path
+assert requirement_map["/v1/cockpit/projection"] == ("focusa.core.workpoint", "workpoints")
+assert requirement_map["/v1/turn/append"] == ("focusa.core.workpoint", "workpoints")
 assert requirement_map["/v1/update/apply"][0] == "focusa.update.apply"
 assert requirement_map["/v1/update/scheduler"][0] == "focusa.update.unattended"
 assert requirement_map["/v1/export/run"][0] == "focusa.export.packaged"
@@ -30,7 +41,8 @@ registry = yaml.safe_load((ROOT / "docs/contracts/spec152-feature-registry.v1.ya
 features = {item["key"]: item["limit_bucket"] for item in registry["features"]}
 for path, feature, bucket in requirements:
     assert feature in features, f"route {path} uses unknown feature {feature}"
-    assert bucket == features[feature], f"route {path} limit bucket drifted"
+    expected = None if path in mission_controls | workpoint_controls else features[feature]
+    assert bucket == expected, f"route {path} limit bucket drifted"
 
 middleware = MIDDLEWARE.read_text()
 server = SERVER.read_text()

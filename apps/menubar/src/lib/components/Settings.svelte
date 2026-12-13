@@ -24,7 +24,7 @@
 
   const initialConnections = loadSavedConnections();
   let savedConnections = $state<SavedConnection[]>(initialConnections);
-  let url = $state(initialConnections[0]?.url || getApiUrl());
+  let url = $state(getApiUrl());
   let saved = $state(false);
   let testing = $state(false);
   let testResult = $state<{ ok: boolean; msg: string } | null>(null);
@@ -38,21 +38,58 @@
   let evidenceSettingsState = $state<'loading' | 'ready' | 'unavailable' | 'saving'>('loading');
   let evidenceSettingsError = $state('');
 
-  async function loadEvidenceSettings() {
-    if (!url) { evidenceSettingsState = 'unavailable'; evidenceSettingsError = 'Connect to Focusa first.'; return; }
-    evidenceSettingsState = 'loading'; evidenceSettingsError = '';
+  let evidenceServer = $state('');
+  let evidenceRequest = 0;
+
+  async function loadEvidenceSettings(conflict = false) {
+    const request = ++evidenceRequest;
+    const server = getApiUrl();
+    evidenceSettings = null;
+    evidenceSettingsState = 'loading';
+    evidenceSettingsError = '';
+    if (!url || url !== server) {
+      evidenceSettingsState = 'unavailable';
+      evidenceSettingsError = 'Connect to Focusa first.';
+      return;
+    }
     try {
-      evidenceSettings = await requestJson('/api/screenshot/settings'); evidenceSettingsState = 'ready';
-    } catch (error) { evidenceSettingsState = 'unavailable'; evidenceSettingsError = error instanceof Error ? error.message : 'Settings endpoint unavailable.'; }
+      const result = await requestJson('/api/screenshot/settings');
+      if (request !== evidenceRequest || server !== getApiUrl()) return;
+      evidenceServer = server;
+      evidenceSettings = result;
+      evidenceSettingsState = 'ready';
+      if (conflict) evidenceSettingsError = 'Settings changed elsewhere. Latest values loaded; review before saving.';
+    } catch (error) {
+      if (request !== evidenceRequest) return;
+      evidenceSettingsState = 'unavailable';
+      evidenceSettingsError = error instanceof Error ? error.message : 'Settings endpoint unavailable.';
+    }
   }
 
   async function saveEvidenceSettings() {
-    if (!evidenceSettings || !url) return;
-    evidenceSettingsState = 'saving'; evidenceSettingsError = '';
+    if (!evidenceSettings || evidenceSettingsState !== 'ready') return;
+    if (url !== evidenceServer || evidenceServer !== getApiUrl()) return loadEvidenceSettings();
+    const request = ++evidenceRequest;
+    evidenceSettingsState = 'saving';
+    evidenceSettingsError = '';
     try {
-      const values = { enablement: { auto_screenshot: evidenceSettings.values.enablement.auto_screenshot }, image: { quality: Number(evidenceSettings.values.image.quality) }, presentation: { theme: evidenceSettings.values.presentation.theme } };
-      evidenceSettings = await requestJson('/api/screenshot/settings', { method: 'PUT', body: { expected_revision: evidenceSettings.revision, values } }); evidenceSettingsState = 'ready';
-    } catch (error) { evidenceSettingsState = 'unavailable'; evidenceSettingsError = error instanceof Error ? error.message : 'Settings update failed.'; }
+      const values = {
+        enablement: { auto_screenshot: evidenceSettings.values.enablement.auto_screenshot },
+        image: { quality: Number(evidenceSettings.values.image.quality) },
+        presentation: { theme: evidenceSettings.values.presentation.theme },
+      };
+      const result = await requestJson('/api/screenshot/settings', {
+        method: 'PUT', body: { expected_revision: evidenceSettings.revision, values },
+      });
+      if (request !== evidenceRequest || evidenceServer !== getApiUrl()) return;
+      evidenceSettings = result;
+      evidenceSettingsState = 'ready';
+    } catch (error) {
+      if (request !== evidenceRequest) return;
+      if ((error as { status?: number })?.status === 409) return loadEvidenceSettings(true);
+      evidenceSettingsState = 'unavailable';
+      evidenceSettingsError = error instanceof Error ? error.message : 'Settings update failed.';
+    }
   }
 
   void loadEvidenceSettings();
@@ -62,6 +99,7 @@
     if (!normalized) return;
     setApiUrl(normalized);
     url = normalized;
+    void loadEvidenceSettings();
     saved = true;
     setTimeout(() => saved = false, 2000);
   }
@@ -114,6 +152,7 @@
         if (options.remember !== false) {
           setApiUrl(normalized);
           url = normalized;
+          void loadEvidenceSettings();
           savedConnections = saveConnection(normalized, normalized === DEFAULT_API_URL ? 'Local Focusa' : normalized);
           showRemoteInput = false;
         }
@@ -161,6 +200,7 @@
     if (url === connection.url) {
       url = savedConnections[0]?.url || '';
       if (url) setApiUrl(url);
+      void loadEvidenceSettings();
     }
   }
 
@@ -266,16 +306,21 @@
 
   <section class="section evidence-settings">
     <div class="section-label">EVIDENCE SHARING</div>
-    <p class="hint">Connected to canonical UIAI Evidence Share Settings. This Desktop surface stores no duplicate packet or settings authority.</p>
+    <p class="hint">Evidence sharing preferences are stored on the connected Focusa server.</p>
     {#if evidenceSettingsState === 'loading'}<p class="hint">Loading effective settings…</p>
     {:else if evidenceSettingsState === 'unavailable'}<div class="test-result err"><span>Evidence settings unavailable — {evidenceSettingsError}</span><button class="btn ghost small" onclick={() => loadEvidenceSettings()}>Retry</button></div>
-    {:else if evidenceSettings}
-      <div class="evidence-meta"><span>Scope: {evidenceSettings.scope?.project_ref || 'global'}{evidenceSettings.scope?.workstream_ref ? ` · ${evidenceSettings.scope.workstream_ref}` : ''}</span><span>Revision {evidenceSettings.revision} · {evidenceSettings.sources?.join(' → ')}</span></div>
+    {:else if evidenceSettings && url === evidenceServer}
+      {#if evidenceSettingsError}<p role="alert">{evidenceSettingsError}</p>{/if}
+      <div class="evidence-meta"><span>Server: {evidenceServer}</span><span>Revision {evidenceSettings.revision}</span></div>
       <label class="field"><span class="field-label">Evidence presentation</span><select class="input" bind:value={evidenceSettings.values.presentation.theme}><option value="system">System theme</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
       <label class="field"><span class="field-label">Image quality ({evidenceSettings.values.image.quality})</span><input class="input" type="range" min="40" max="100" step="1" bind:value={evidenceSettings.values.image.quality} /></label>
       <label class="check-field"><input type="checkbox" bind:checked={evidenceSettings.values.enablement.auto_screenshot} /><span>Automatically create screenshot Evidence Share Packets</span></label>
-      <div class="action-row"><button class="btn primary" onclick={() => saveEvidenceSettings()} disabled={evidenceSettingsState === 'saving'}>{evidenceSettingsState === 'saving' ? 'Saving…' : 'Save evidence settings'}</button><button class="btn ghost" onclick={() => loadEvidenceSettings()}>Refresh effective values</button></div>
-      <p class="field-help">Advanced lifecycle, scoped storage, privacy, verification, video, and offline controls remain governed by the canonical settings authority.</p>
+      <div class="action-row">
+        <button class="btn primary" onclick={() => saveEvidenceSettings()} disabled={evidenceSettingsState === 'saving'}>{evidenceSettingsState === 'saving' ? 'Saving…' : 'Save evidence settings'}</button>
+        <button class="btn ghost" onclick={() => loadEvidenceSettings()} disabled={evidenceSettingsState === 'saving'}>Refresh effective values</button>
+      </div>
+    {:else}
+      <p class="field-help">Connect to this server to load its settings.</p>
     {/if}
   </section>
 

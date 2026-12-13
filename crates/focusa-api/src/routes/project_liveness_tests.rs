@@ -88,6 +88,12 @@ mod tests {
                 "from={}&max_depth=0&max_results=1",
                 fixture.path().display()
             )
+        } else if endpoint == "/v1/project/north-star-gate" {
+            // Enter the metadata path rather than testing missing-scope rejection.
+            format!(
+                "project_root={}&continuity_id=slow-guard",
+                project.display()
+            )
         } else {
             format!("project_root={}", project.display())
         };

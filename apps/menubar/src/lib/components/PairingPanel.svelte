@@ -14,7 +14,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { PUBLIC_PAIRING_URL_KEY, getApiUrl } from '$lib/api';
-  import { pairingStore } from '$lib/stores/pairing.svelte';
+  import { getCurrentAuthToken, pairingStore } from '$lib/stores/pairing.svelte';
   import { renderRedactedDebugBundle } from '$lib/stores/diagnostics.svelte';
   import QRCode from './QRCode.svelte';
 
@@ -31,10 +31,13 @@
   // Tick once per second for the countdown
   let tickHandle: ReturnType<typeof setInterval> | null = null;
   onMount(() => {
-    void pairingStore.bootstrapFromStorage();
-    void pairingStore.list(host);
+    let mounted = true;
+    void pairingStore.bootstrapFromStorage().then(() => {
+      if (mounted && getCurrentAuthToken()) return pairingStore.list(host);
+    }, () => { /* The store presents Keychain recovery, not an anonymous request. */ });
     tickHandle = setInterval(() => { now = Date.now(); }, 1_000);
     return () => {
+      mounted = false;
       if (tickHandle) clearInterval(tickHandle);
     };
   });
@@ -76,10 +79,8 @@
     const payload = renderRedactedDebugBundle({
       surface: 'pairing_panel',
       daemon_url: getApiUrl(),
-      public_pairing_url: localStorage.getItem(PUBLIC_PAIRING_URL_KEY) || '(unset)',
       host,
       pairing_state_kind: s.kind,
-      pairing_state: s,
       extra: {
         active_devices: activeDevices.length,
         revoked_devices: revokedDevices.length,
@@ -185,9 +186,9 @@
           <QRCode payload={s.pairUrlQrPayload || s.pairUrl} size={240} />
         </div>
         {#if handoffMode === 'B'}
-          <p class="alt-hint">Scan with your phone. Opens a focusa-pairing page where you tap <em>Complete on this VPS</em> to finish.</p>
+          <p class="alt-hint">Scan with your phone and enter the code shown on this Mac: <code>{s.code}</code></p>
         {:else}
-          <p class="alt-hint">Open this URL in a VPS browser or kiosk: <code class="code-inline">{s.pairUrl}</code></p>
+          <p class="alt-hint">Open <code class="code-inline">{s.pairUrl}</code> on the VPS and enter <code>{s.code}</code>.</p>
         {/if}
         <details class="raw-url">
           <summary>Or paste the URL</summary>
@@ -207,7 +208,7 @@
         <dt>Device ID</dt><dd class="mono">{s.deviceId}</dd>
         <dt>Host</dt><dd>{s.host}</dd>
         <dt>Token expires</dt><dd>{s.tokenExpiresAt || 'unknown'}</dd>
-        <dt>Token preview</dt><dd class="mono">{s.tokenPreview || 'stored in Keychain'}…</dd>
+        <dt>Credential storage</dt><dd>macOS Keychain</dd>
       </dl>
       <p class="hint">This Mac is now connected to the daemon. All Focusa calls will use the stored token.</p>
       <div class="row gap">

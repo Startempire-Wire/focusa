@@ -1359,7 +1359,7 @@ mod tests {
             snapshots_by_scope: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
             metacog_by_scope: Arc::new(std::sync::Mutex::new(HashMap::new())),
             started_at: Instant::now(),
-            pi_rpc_session: Arc::new(Mutex::new(None)),
+            pi_rpc_sessions: Default::default(),
             supervisor_perf: Arc::new(crate::server::SupervisorPerfCounters::default()),
             external_mutation_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             daemon_runtime_identity: Arc::new(crate::server::DaemonRuntimeIdentity {

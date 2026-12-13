@@ -19,7 +19,8 @@
   // Spec: docs/55-focusa-self-host-architecture.md §6.2, doc 53 §2.0.
 
   import { onMount } from 'svelte';
-  import { DEFAULT_API_URL, fetchJson, getApiUrl } from '$lib/api';
+  import { DEFAULT_API_URL, fetchJson, getApiUrl, normalizeApiUrl, setApiUrl, saveConnection } from '$lib/api';
+  import { pairingStore, pairingGeneration, getCurrentAuthToken } from '$lib/stores/pairing.svelte';
   import {
     FIRST_RUN_STORAGE_KEY,
     MANUAL_AUTHORITY_FALLBACK,
@@ -49,8 +50,7 @@
   // Headless / non-Tauri stub so the Svelte app boots in a plain browser
   // (used by the menubar_headless_e2e test).
   const headlessStub: InvokeFn = async <T>(_cmd: string, _args?: Record<string, unknown>): Promise<T> => {
-    console.warn('[focusa-headless] invoke stub:', _cmd, _args);
-    return undefined as unknown as T;
+    throw new Error('Native Mac bridge unavailable');
   };
   let invoke: InvokeFn = headlessStub;
   let invokeLoadError: unknown = null;
@@ -63,7 +63,6 @@
   // pragmatic fallback for operators without Tailscale.
   const PUBLIC_PAIRING_URL_KEY = 'focusa_public_pairing_url';
   const WIZARD_STATE_KEY = 'focusa_wizard_state_v1';
-  const BRIDGE_POLL_INTERVAL_MS = 1500;
 
   type WizardStep =
     | 'welcome'
@@ -87,7 +86,7 @@
   function loadPersistedState(): WizardStep | null {
     try {
       const v = localStorage.getItem(WIZARD_STATE_KEY);
-      if (v && STEP_ORDER.includes(v as WizardStep)) return v as WizardStep;
+      if (v === 'welcome' || v === 'vps_install' || v === 'vps_discover') return v;
     } catch {
       /* ignore */
     }
@@ -224,12 +223,12 @@
   }
 
   let step = $state<WizardStep>(loadPersistedState() ?? 'welcome');
-  let daemonUrl = $state('');
   let discoveredUrl = $state('');
   let discoverySource = $state('');
   let discoveryAttempts = $state<string[]>([]);
   let roomId = $state('');
-  let pairUrl = $state('');
+  let expectedDevice = '';
+  let offerDeadline = 0;
   let macOffer = $state('');
   let macName = $state('');
   let showAdvanced = $state(false);
@@ -263,8 +262,11 @@
   // ---------- Step: vps_discover ----------
   async function probeUrl(url: string): Promise<boolean> {
     try {
-      const r = await fetch(new URL('/v1/health', url), {
-        method: 'GET',
+      const endpoint = new URL(url);
+      if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password ||
+          endpoint.search || endpoint.hash || endpoint.pathname !== '/') return false;
+      const r = await fetch(new URL('/v1/health', endpoint), {
+        method: 'GET', redirect: 'error',
         // mode 'no-cors' would hide status; use default so we see real responses
         signal: AbortSignal.timeout(2000),
       });
@@ -359,7 +361,7 @@
     if (!pasteUrl) return;
     error = '';
     if (!(await probeUrl(pasteUrl))) {
-      error = `Couldn't reach Focusa daemon at ${pasteUrl}. Verify the daemon is running.`;
+      error = 'Enter a reachable daemon origin without credentials, paths or query parameters.';
       return;
     }
     discoveredUrl = pasteUrl;
@@ -382,6 +384,20 @@
   let idleStartInFlight = $state(false);
   let macNonce = $state('');
   let macCallback = $state('');
+  let completing = $state(false);
+  let offerGeneration = 0;
+  let offerDaemon = '';
+  let offerEpoch = 0;
+  function currentOffer(epoch: number) {
+    return epoch === offerEpoch && !completing && !!macNonce && pairingGeneration() === offerGeneration && Date.now() < offerDeadline &&
+      offerDaemon === normalizeApiUrl(getApiUrl()) && offerDaemon === normalizeApiUrl(discoveredUrl);
+  }
+  function cancelOffer() {
+    offerEpoch++;
+    stopPolling();
+    roomId = expectedDevice = macNonce = macOffer = macCallback = completionPayload = '';
+    offerDeadline = 0;
+  }
 
   async function startIdleQr(): Promise<void> {
     if (!discoveredUrl) {
@@ -392,16 +408,26 @@
     idleStartInFlight = true;
     error = '';
     try {
+      cancelOffer();
+      const epoch = offerEpoch;
+      const endpoint = new URL(discoveredUrl);
+      if (!['https:', 'http:'].includes(endpoint.protocol) || endpoint.username || endpoint.password ||
+          endpoint.search || endpoint.hash || endpoint.pathname !== '/') throw new Error('Invalid daemon URL');
+      offerDaemon = normalizeApiUrl(discoveredUrl);
+      setApiUrl(offerDaemon);
+      offerGeneration = pairingGeneration();
       macName = macDeviceName();
       macNonce = generateNonce();
+      offerDeadline = Date.now() + 300_000;
       // Try to bind a Tauri-side TCP bridge for low-latency completion delivery.
       try {
         const cb = await invoke<string | null>('focusa_start_bridge_callback', { nonce: macNonce });
-        if (cb) macCallback = cb;
+        if (currentOffer(epoch) && cb) macCallback = cb;
       } catch {
         // Bridge is optional; the Mac polls /status as fallback.
-        macCallback = '';
+        if (currentOffer(epoch)) macCallback = '';
       }
+      if (!currentOffer(epoch)) return;
       // Build the canonical mac_offer payload. The phone PWA parses this from
       // the QR and POSTs it to /mac-offer together with room_claim_secret.
       // mac_callback is optional per spec but included when the bridge is available.
@@ -418,7 +444,7 @@
         error_class: 'network',
         message: `static mac_offer QR ready for mac=${macName}`,
         url: discoveredUrl,
-        context: { mac_nonce: macNonce.slice(0, 8), has_callback: !!macCallback },
+        context: { has_callback: !!macCallback },
       });
       advanceTo('idle');
       startRoomDiscovery();
@@ -432,21 +458,25 @@
   // phone PWA to bind this mac_offer via /mac-offer + room_claim_secret,
   // then attaches to the now-bound room and polls that room's /status.
   async function pollRoomsList(): Promise<void> {
-    if (!discoveredUrl || !macOffer || !macName) return;
+    const epoch = offerEpoch;
+    if (!currentOffer(epoch) || !macOffer || roomId) return;
     try {
-      const resp = await fetch(new URL('/v1/connect/rooms?limit=10', discoveredUrl), {
-        headers: { accept: 'application/json' },
+      const resp = await fetch(new URL('/v1/connect/rooms?limit=10', offerDaemon), {
+        headers: { accept: 'application/json', 'x-focusa-mac-nonce': macNonce },
+        redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(5000),
       });
       if (!resp.ok) return;
       const body = (await resp.json()) as {
-        rooms?: Array<{ room_id: string; status?: string; mac_name?: string }>;
+        rooms?: Array<{ room_id: string; device_id: string; status?: string; offer_matched?: boolean }>;
       };
-      const rooms = body.rooms || [];
-      const candidate = rooms.find(
-        (room) => room.mac_name === macName && room.status && room.status !== 'waiting_for_mac',
-      );
-      if (!candidate) return;
+      if (!currentOffer(epoch) || roomId) return;
+      if (!Array.isArray(body.rooms) || body.rooms.length !== 1) return;
+      const [candidate] = body.rooms;
+      if (candidate?.offer_matched !== true || typeof candidate.room_id !== 'string' || !candidate.room_id.trim() ||
+          typeof candidate.device_id !== 'string' || !candidate.device_id.trim() ||
+          !['mac_seen', 'completed', 'consumed'].includes(candidate.status ?? '')) return;
       roomId = candidate.room_id;
+      expectedDevice = candidate.device_id;
       diagnosticsStore.record({
         area: 'first_run_wizard',
         phase: 'room_tracking_attached',
@@ -486,14 +516,18 @@
   // Poll /v1/connect/room/{room_id}/status every 1.5s.
   // Handle 401 token_expired / pairing_revoked by jumping back to welcome.
   async function pollRoomStatus(): Promise<void> {
-    if (!roomId || !discoveredUrl) return;
+    const epoch = offerEpoch;
+    if (!currentOffer(epoch) || !roomId) return;
     try {
       const resp = await fetch(
-        new URL(`/v1/connect/room/${encodeURIComponent(roomId)}/status`, discoveredUrl),
-        { headers: { accept: 'application/json' } },
+        new URL(`/v1/connect/room/${encodeURIComponent(roomId)}/status`, offerDaemon),
+        { headers: { accept: 'application/json', 'x-focusa-mac-nonce': macNonce },
+          redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(5000) },
       );
+      if (!currentOffer(epoch)) return;
       if (resp.status === 401) {
         const body = await resp.json().catch(() => ({}));
+        if (!currentOffer(epoch)) return;
         const errorCode = body?.error || 'unknown';
         diagnosticsStore.record({
           area: 'first_run_wizard',
@@ -506,12 +540,7 @@
         });
         if (errorCode === 'token_expired' || errorCode === 'pairing_revoked') {
           // Reset wizard to vps_discover so operator can re-pair
-          stopPolling();
-          // Clear stale state so the next createRoomAndShowQr starts fresh.
-          roomId = '';
-          pairUrl = '';
-          macOffer = '';
-          completionPayload = '';
+          cancelOffer();
           advanceTo('vps_discover');
           error =
             'Pairing expired or revoked. Re-discover your VPS and tap Approve again.';
@@ -520,17 +549,14 @@
       }
       if (!resp.ok) return;
       const body = await resp.json();
-      if (body.status === 'completed' && body.token) {
-        stopPolling();
-        await completePairing(body.token, body.device_id || roomId, body.server_url || discoveredUrl);
-      }
-    } catch (err) {
+      if (body.status === 'completed') await completePairing(body, epoch);
+    } catch {
+      if (!currentOffer(epoch)) return;
       diagnosticsStore.record({
         area: 'first_run_wizard',
         phase: 'room_status_network',
         error_class: 'network',
-        error: err,
-        message: err instanceof Error ? err.message : String(err),
+        message: 'Room status unavailable.',
         url: discoveredUrl,
         method: 'GET',
         context: { room_id: roomId.slice(0, 8) },
@@ -552,34 +578,23 @@
   let bridgePollHandle: ReturnType<typeof setInterval> | null = null;
 
   async function startBridgeCallback(): Promise<void> {
-    if (!macNonce) return;
-    try {
-      // The bridge listener is already started by startIdleQr (with the
-      // canonical nonce from macOffer). This second call would create a
-      // duplicate listener for the same nonce; instead, just poll the
-      // completion queue keyed on the nonce.
-    } catch (_) {
-      // unreachable
-    }
+    const epoch = offerEpoch;
+    if (!currentOffer(epoch) || !macCallback) return;
     bridgePollHandle = setInterval(async () => {
       try {
         const payload = await invoke<string | null>('focusa_take_bridge_completion', { nonce: macNonce });
-        if (payload) {
-          if (bridgePollHandle) clearInterval(bridgePollHandle);
-          bridgePollHandle = null;
-          completionPayload = payload;
-          const parsed = JSON.parse(payload) as { device_id?: string; token?: string; server_url?: string };
-          if (parsed.token) {
-            await completePairing(parsed.token, parsed.device_id || roomId, parsed.server_url || discoveredUrl);
+        if (payload && currentOffer(epoch)) {
+          const parsed = JSON.parse(payload);
+          if (parsed.protocol === 'focusa-connect-v1' && parsed.role === 'mac_completion_payload') {
+            await completePairing(parsed, epoch);
           }
         }
-      } catch (err) {
+      } catch {
         diagnosticsStore.record({
           area: 'first_run_wizard',
           phase: 'take_bridge_completion',
           error_class: 'pairing_bootstrap',
-          error: err,
-          message: err instanceof Error ? err.message : String(err),
+          message: 'Mac callback unavailable; waiting for room confirmation.',
           context: { mac_name: macName },
         });
       }
@@ -597,50 +612,34 @@
     }
   }
 
-  async function completePairing(token: string, deviceId: string, server: string) {
+  async function completePairing(payload: Record<string, unknown>, epoch: number) {
+    if (!currentOffer(epoch) || entitlementState.stage !== 'pairing' || !roomId ||
+        payload.connect_id !== roomId || payload.mac_nonce !== macNonce ||
+        typeof payload.server_url !== 'string' || normalizeApiUrl(payload.server_url) !== offerDaemon ||
+        !expectedDevice || payload.device_id !== expectedDevice || Date.now() >= offerDeadline ||
+        typeof payload.token_expires_at !== 'string' || !(Date.parse(payload.token_expires_at) > Date.now()) ||
+        typeof payload.token !== 'string' || !payload.token.trim()) return;
+    completing = true;
+    stopPolling();
+    completionPayload = '';
     try {
-      await invoke('focusa_save_pairing_token', { deviceId, token });
-      completionPayload = JSON.stringify({ protocol: 'focusa-connect-v1', server_url: server, device_id: deviceId, token });
-      try {
-        localStorage.setItem('focusa_api_url', server);
-      } catch {
-        /* ignore */
-      }
-      try {
-        localStorage.setItem('focusa_device_id', deviceId);
-      } catch {
-        /* ignore */
-      }
-      // V2 P0.2: full token NEVER enters localStorage. Keychain is the
-      // durable secret store; the api client reads the in-memory token
-      // from the pairing store via getCurrentAuthToken(). We scrub any
-      // pre-existing mirror from older builds so a stale copy can't be
-      // exfiltrated by an injected script.
-      try {
-        localStorage.removeItem('focusa_device_token');
-      } catch {
-        /* ignore */
-      }
-      localStorage.setItem('focusa_has_connected_successfully', 'true');
+      await pairingStore.complete({
+        daemonUrl: offerDaemon, deviceId: payload.device_id, deviceName: macName,
+        tokenExpiresAt: String(payload.token_expires_at || ''), host: String(payload.host || 'operator-host'),
+      }, payload.token, () => epoch === offerEpoch && Date.now() < offerDeadline);
+      if (epoch !== offerEpoch || !getCurrentAuthToken(offerDaemon)) return;
+      cancelOffer();
       advanceTo('connected');
       persistEntitlementState(advanceFirstRun(entitlementState, { type: 'pairing_saved' }));
-    } catch (err) {
-      // Keychain unavailable — surface as a DEGRADED state so the operator
-      // knows the daemon does NOT durably trust this Mac (token not in
-      // Keychain, only in process memory). They can re-pair or repair
-      // Keychain to reach the normal 'connected' state.
-      diagnosticsStore.record({
-        area: 'first_run_wizard',
-        phase: 'save_pairing_token',
-        error_class: 'keychain',
-        error: err,
-        message: err instanceof Error ? err.message : String(err),
-        context: { device_id: deviceId.slice(0, 8) },
-      });
-      localStorage.setItem('focusa_pairing_token_preview', String(token).slice(0, 6) + '…');
-      localStorage.setItem('focusa_keychain_failed', 'true');
-      completionPayload = JSON.stringify({ protocol: 'focusa-connect-v1', server_url: server, device_id: deviceId, token });
+      entitlementMessage = 'Credential saved. Verify your project and Workstream.';
+    } catch {
+      if (epoch !== offerEpoch) return;
+      diagnosticsStore.record({ area: 'first_run_wizard', phase: 'save_pairing_token',
+        error_class: 'keychain', message: 'Could not save pairing for this connection.' });
+      cancelOffer();
       advanceTo('connected_degraded');
+    } finally {
+      completing = false;
     }
   }
 
@@ -650,13 +649,14 @@
     try {
       const parsed = JSON.parse(completionPayload || '{}');
       const payload = parsed.mac_completion_payload || parsed;
-      const token = payload.token || payload.device_token;
-      const deviceId = payload.device_id || payload.deviceId;
-      const server = payload.server_url || payload.server || discoveredUrl;
-      if (!token || !deviceId || !server) throw new Error('completion payload missing token/device_id/server_url');
-      await completePairing(token, deviceId, server);
-    } catch (err) {
-      error = `Invalid mac_completion_payload: ${err instanceof Error ? err.message : String(err)}`;
+      if (payload.protocol !== 'focusa-connect-v1' || payload.role !== 'mac_completion_payload') throw new Error();
+      if (!roomId) await pollRoomsList();
+      if (!roomId || payload.connect_id !== roomId || payload.device_id !== expectedDevice) throw new Error();
+      await completePairing(payload, offerEpoch);
+    } catch {
+      error = 'Invalid completion payload.';
+    } finally {
+      completionPayload = '';
     }
   }
 
@@ -668,10 +668,9 @@
       discovered_url: discoveredUrl || '(unset)',
       discovery_source: discoverySource || '(unset)',
       discovery_attempts: discoveryAttempts,
-      pair_url: pairUrl ? `${pairUrl.slice(0, 64)}...` : '(unset)',
       connect_id: roomId ? `${roomId.slice(0, 8)}…` : '(unset)',
       mac_name: macName || '(unset)',
-      mac_offer_preview: macOffer ? `${macOffer.slice(0, 64)}…` : '(unset)',
+      offer_active: !!macOffer,
       completion_status: completionPayload ? 'received' : 'pending',
       error: error || '(none)',
       extra: {
@@ -701,10 +700,17 @@
           console.warn('[focusa] Tauri runtime not available; using stub.', e);
         });
     }
-    tickHandle = setInterval(() => (now = Date.now()), 1000);
+    tickHandle = setInterval(() => {
+      now = Date.now();
+      if (offerDeadline && now >= offerDeadline && !completing) {
+        cancelOffer();
+        advanceTo('vps_discover');
+        error = 'No confirmed delivery for this offer. Create a fresh room and scan again.';
+      }
+    }, 1000);
     return () => {
       if (tickHandle) clearInterval(tickHandle);
-      stopPolling();
+      cancelOffer();
     };
   });
 
@@ -868,10 +874,7 @@
       <div class="qr-card">
         <QRCode payload={macOffer} size={260} />
       </div>
-      <p class="dim">Mac: <code>{macName}</code> · Nonce: <code>{macNonce.slice(0, 8)}…</code></p>
-      {#if macCallback}
-        <p class="dim">Bridge: <code>{macCallback}</code></p>
-      {/if}
+      <p class="dim">Mac: <code>{macName}</code> · {macCallback ? 'Callback and polling enabled' : 'Polling enabled'}</p>
       <p class="dim">Mac is waiting for the phone to bind this QR to a room, then it will attach and poll status every 1.5s.</p>
       <details>
         <summary>Focusa Connect Page scanner fallback</summary>
@@ -880,14 +883,14 @@
         <textarea id="completion-payload" bind:value={completionPayload} placeholder='Paste mac_completion_payload JSON'></textarea>
         <button class="utility" onclick={applyCompletionPayloadFallback}>Apply completion payload</button>
       </details>
-      <button class="utility" onclick={() => { stopRoomDiscovery(); advanceTo('vps_discover'); }}>Cancel</button>
+      <button class="utility" onclick={() => { cancelOffer(); advanceTo('vps_discover'); }}>Cancel</button>
     </div>
   {:else if step === 'waiting_phone'}
     <div class="card">
       <h3>Waiting for phone approval</h3>
       <p>In your phone browser, tap <strong>Approve</strong> on the Focusa Connect page.</p>
       <p class="dim">Polling every 1.5s. Room expires in 5 minutes.</p>
-      <button class="utility" onclick={() => { stopPolling(); advanceTo('vps_discover'); }}>Cancel</button>
+      <button class="utility" disabled={completing} onclick={() => { cancelOffer(); advanceTo('vps_discover'); }}>Cancel</button>
     </div>
   {:else if step === 'connected'}
     <div class="card ok-card">
@@ -905,18 +908,13 @@
     </div>
   {:else if step === 'connected_degraded'}
     <div class="card" style="border-color:#a0651f;background:#2a1f10;">
-      <h3 style="color:#f0a050;">Paired (degraded)</h3>
-      <p>macOS Keychain refused to save the token. The daemon already minted
-      and persisted a device token for this pairing, but this Mac failed
-      to durably store the credential. This connection will not survive
-      app restart or next device-token rotation.</p>
+      <h3 style="color:#f0a050;">Pairing incomplete</h3>
+      <p>The credential could not be saved for this connection. Protected polling has not started.</p>
       <p>Repair options:</p>
       <ol class="how-it-works">
         <li>Open <strong>Keychain Access</strong> → unlock the login keychain.</li>
         <li>Click <strong>Restart</strong> below to retry pairing.</li>
-        <li>If this keeps happening, your keychain may be corrupted; reset with <code>security delete-generic-password -s focusa</code>.</li>
       </ol>
-      <p class="dim">token preview: <code>{localStorage.getItem('focusa_pairing_token_preview') || '(unset)'}</code></p>
       <details>
         <summary>Connection details</summary>
         <p>device_id: <code>{(localStorage.getItem('focusa_device_id') || '(unset)').slice(0, 8)}…</code></p>
@@ -938,7 +936,7 @@
   <footer class="utility-row">
     <button class="utility" onclick={copyDebugBundle}>{copiedDebugBundle ? 'Copied bundle' : 'Copy debug bundle'}</button>
     {#if step !== 'welcome' && step !== 'connected'}
-      <button class="utility" onclick={() => advanceTo('welcome')}>Restart</button>
+      <button class="utility" disabled={completing} onclick={() => { cancelOffer(); advanceTo('welcome'); }}>Restart</button>
     {/if}
   </footer>
   {/if}

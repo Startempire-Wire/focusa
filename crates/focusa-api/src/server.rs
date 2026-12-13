@@ -24,8 +24,7 @@ use tower_http::services::ServeDir;
 /// Vendored static files directory (e.g. jsQR for offline PWA /scan pages).
 const STATIC_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/static");
 use focusa_core::types::{
-    Action, EventLogEntry, FocusStackState, FocusaConfig, FocusaState, WorkLoopPolicy,
-    WorkLoopPolicyOverrides, WorkLoopPreset, WorkLoopStatus,
+    Action, EventLogEntry, FocusStackState, FocusaConfig, FocusaState, WorkLoopStatus,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -36,7 +35,6 @@ use tokio::process::{Child, ChildStdin};
 use tokio::sync::RwLock as TokioRwLock;
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, watch};
 use tower_http::cors::{Any, CorsLayer};
-use uuid::Uuid;
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 unsafe extern "C" {
@@ -281,8 +279,8 @@ pub struct AppState {
         Arc<std::sync::Mutex<HashMap<WorkstreamKey, routes::metacognition::MetaStore>>>,
     /// Process start time for uptime reporting.
     pub started_at: Instant,
-    /// Optional daemon-owned Pi RPC transport session for continuous work.
-    pub pi_rpc_session: Arc<Mutex<Option<PiRpcSession>>>,
+    /// Each execution binding owns its driver and prompt lock. No default driver.
+    pub(crate) pi_rpc_sessions: routes::work_loop::DriverSlots,
     /// Lightweight performance/backpressure counters for supervisor loop.
     pub supervisor_perf: Arc<SupervisorPerfCounters>,
     /// Monotonic signal for API routes that mutate shared state outside the daemon reducer.
@@ -740,27 +738,6 @@ fn scheduler_base_url(bind_addr: &str) -> String {
     format!("http://127.0.0.1:{}", port)
 }
 
-fn should_auto_reenable_continuous(
-    enabled: bool,
-    status: WorkLoopStatus,
-    last_continue_reason: Option<&str>,
-) -> bool {
-    if enabled || status != WorkLoopStatus::Idle {
-        return false;
-    }
-    !was_explicit_operator_stop(last_continue_reason)
-}
-
-fn was_explicit_operator_stop(last_continue_reason: Option<&str>) -> bool {
-    let Some(reason) = last_continue_reason else {
-        return false;
-    };
-    let normalized = reason.to_ascii_lowercase();
-    normalized.contains("operator stop")
-        || normalized.contains("stop working")
-        || normalized.trim() == "stop"
-}
-
 fn dispatch_error_suggests_transport_recovery(error: &str) -> bool {
     let normalized = error.to_ascii_lowercase();
     normalized.contains("pi rpc driver not active")
@@ -852,7 +829,7 @@ async fn reflection_scheduler_loop(base_url: String) {
 async fn continuous_work_supervisor_loop(state: Arc<AppState>, base_url: String) {
     let client = reqwest::Client::new();
     let mut attached_stuck_ticks: u32 = 0;
-    let mut last_transport_event_seq: Option<u64> = None;
+    let mut last_transport_event_seq = None;
 
     loop {
         state
@@ -867,11 +844,8 @@ async fn continuous_work_supervisor_loop(state: Arc<AppState>, base_url: String)
             last_event_kind,
             last_event_seq,
             status_heartbeat_ms,
-            last_continue_reason,
             current_task_id,
-            execution_scope,
-            execution_work_item_id,
-            execution_workpoint_id,
+            binding,
         ) = {
             let s = state.focusa.read().await;
             (
@@ -879,16 +853,19 @@ async fn continuous_work_supervisor_loop(state: Arc<AppState>, base_url: String)
                 s.work_loop.status,
                 s.work_loop.transport_session_state.clone(),
                 s.work_loop.last_transport_event_kind.clone(),
-                Some(s.work_loop.last_transport_event_sequence),
+                (
+                    s.work_loop.transport_session_id.clone(),
+                    s.work_loop.last_transport_event_sequence,
+                ),
                 s.work_loop.policy.status_heartbeat_ms,
-                s.work_loop.last_continue_reason.clone(),
                 s.work_loop
                     .current_task
                     .as_ref()
                     .map(|task| task.work_item_id.clone()),
-                s.work_loop.execution_scope.clone(),
-                s.work_loop.execution_work_item_id.clone(),
-                s.work_loop.execution_workpoint_id,
+                s.work_loop
+                    .execution_scope
+                    .as_ref()
+                    .and_then(|scope| routes::work_loop::DriverBinding::resolve(&s, scope)),
             )
         };
 
@@ -912,98 +889,27 @@ async fn continuous_work_supervisor_loop(state: Arc<AppState>, base_url: String)
             continue;
         }
 
-        if should_auto_reenable_continuous(enabled, status, last_continue_reason.as_deref())
-            && let (Some(scope), Some(work_item_id), Some(workpoint_id)) = (
-                execution_scope.clone(),
-                execution_work_item_id.clone(),
-                execution_workpoint_id,
-            )
-        {
-            let policy = WorkLoopPolicy::with_overrides(
-                WorkLoopPreset::Push,
-                WorkLoopPolicyOverrides {
-                    max_turns: Some(100_000),
-                    max_wall_clock_ms: Some(2_592_000_000),
-                    max_retries: Some(1_000),
-                    max_consecutive_low_productivity_turns: Some(1_000),
-                    max_consecutive_failures: Some(1_000),
-                    max_same_subproblem_retries: Some(1_000),
-                    ..WorkLoopPolicyOverrides::default()
-                },
-            );
-            let _ = state
-                .command_tx
-                .send(Action::EnableContinuousWork {
-                    project_run_id: Uuid::now_v7(),
-                    policy,
-                    scope,
-                    work_item_id,
-                    workpoint_id,
-                })
-                .await;
-        }
-
+        // A heartbeat cannot issue a new budget or resurrect disabled authority.
         if enabled {
-            // Exhausted budgets remain paused until an explicitly approved
-            // resume request renews the epoch; the supervisor never silently
-            // inflates policy limits or resets counters.
-            let (Some(scope), Some(work_item_id)) =
-                (execution_scope.as_ref(), execution_work_item_id.as_deref())
-            else {
+            let Some(binding) = binding else {
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                 continue;
             };
+            let scope = &binding.scope;
             let project_root = scope.root_scope.root_path.to_string_lossy().to_string();
             let continuity_id = scope.continuity_id.clone();
-            let driver_cwd = std::env::var("FOCUSA_WORK_LOOP_DRIVER_CWD")
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| project_root.clone());
-            let claim_key = format!(
-                "project:{}|workstream:{}|work_item:{}",
-                project_root.replace('|', "_"),
-                continuity_id.replace('|', "_"),
-                work_item_id.replace('|', "_")
-            );
+            let driver_cwd = &project_root;
+            let claim_key = binding.claim_key.clone();
             let lease = {
                 let claims = state.writer_claims.read().await;
                 claims.get(&claim_key).cloned()
             };
-            let Some(mut lease) = lease else {
+            // Child liveness is not authority to renew an expired writer lease.
+            let Some(lease) = lease.filter(|lease| lease.expires_at > chrono::Utc::now()) else {
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                 continue;
             };
-            if lease.expires_at <= chrono::Utc::now() {
-                let live_driver = {
-                    let mut guard = state.pi_rpc_session.lock().await;
-                    guard
-                        .as_mut()
-                        .is_some_and(|session| matches!(session.child.try_wait(), Ok(None)))
-                };
-                if !live_driver {
-                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                    continue;
-                }
-                let now = chrono::Utc::now();
-                let renewed = {
-                    let mut claims = state.writer_claims.write().await;
-                    claims
-                        .get_mut(&claim_key)
-                        .filter(|active| {
-                            active.writer_id == lease.writer_id
-                                && active.fencing_token == lease.fencing_token
-                        })
-                        .map(|active| {
-                            active.expires_at = crate::routes::work_loop::writer_lease_expiry(now);
-                            active.clone()
-                        })
-                };
-                let Some(renewed) = renewed else {
-                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                    continue;
-                };
-                lease = renewed;
-            }
+            let slot = state.pi_rpc_sessions.slot(&binding).await;
             let driver_idempotency_key =
                 format!("work-loop-supervisor:{}:{}", claim_key, lease.fencing_token);
 
@@ -1012,7 +918,7 @@ async fn continuous_work_supervisor_loop(state: Arc<AppState>, base_url: String)
                 supervisor_should_start_pi_driver(enabled, status, current_task_id.is_some());
 
             let mut has_session = {
-                let mut guard = state.pi_rpc_session.lock().await;
+                let mut guard = slot.lock().await;
                 if let Some(session) = guard.as_mut() {
                     match session.child.try_wait() {
                         Ok(Some(_)) => {
@@ -1035,8 +941,9 @@ async fn continuous_work_supervisor_loop(state: Arc<AppState>, base_url: String)
                 && session_state.as_deref() == Some("attached")
                 && last_event_kind.as_deref() == Some("session_attached");
 
+            let observation = Some((binding.clone(), last_event_seq));
             if attached_waiting {
-                if last_event_seq == last_transport_event_seq {
+                if observation == last_transport_event_seq {
                     attached_stuck_ticks = attached_stuck_ticks.saturating_add(1);
                 } else {
                     attached_stuck_ticks = 1;
@@ -1044,7 +951,7 @@ async fn continuous_work_supervisor_loop(state: Arc<AppState>, base_url: String)
             } else {
                 attached_stuck_ticks = 0;
             }
-            last_transport_event_seq = last_event_seq;
+            last_transport_event_seq = observation;
 
             if attached_stuck_ticks >= 3 {
                 state
@@ -1119,6 +1026,8 @@ async fn continuous_work_supervisor_loop(state: Arc<AppState>, base_url: String)
                 .fetch_add(1, Ordering::Relaxed);
             let dispatch_result = crate::routes::work_loop::maybe_dispatch_continuous_turn_prompt(
                 &state,
+                &binding,
+                &lease,
                 "daemon heartbeat supervisor tick",
             )
             .await;
@@ -1176,6 +1085,8 @@ async fn continuous_work_supervisor_loop(state: Arc<AppState>, base_url: String)
                         .fetch_add(1, Ordering::Relaxed);
                     let _ = crate::routes::work_loop::maybe_dispatch_continuous_turn_prompt(
                         &state,
+                        &binding,
+                        &lease,
                         "daemon heartbeat supervisor tick (transport recovery retry)",
                     )
                     .await;
@@ -1242,7 +1153,7 @@ pub async fn run(
         snapshots_by_scope: Arc::new(TokioRwLock::new(HashMap::new())),
         metacog_by_scope: Arc::new(std::sync::Mutex::new(HashMap::new())),
         started_at: Instant::now(),
-        pi_rpc_session: Arc::new(Mutex::new(None)),
+        pi_rpc_sessions: Default::default(),
         supervisor_perf: Arc::new(SupervisorPerfCounters::default()),
         external_mutation_epoch,
         daemon_runtime_identity: Arc::new(daemon_runtime_identity),
@@ -1342,8 +1253,7 @@ pub async fn run(
 mod tests {
     use super::{
         dispatch_error_suggests_transport_recovery, scheduler_base_url,
-        should_auto_reenable_continuous, supervisor_allows_pi_driver,
-        supervisor_should_start_pi_driver, was_explicit_operator_stop,
+        supervisor_allows_pi_driver, supervisor_should_start_pi_driver,
     };
     use focusa_core::types::WorkLoopStatus;
 
@@ -1415,39 +1325,15 @@ mod tests {
     }
 
     #[test]
-    fn explicit_stop_detection_is_conservative() {
-        assert!(was_explicit_operator_stop(Some(
-            "Operator requested: stop working"
-        )));
-        assert!(was_explicit_operator_stop(Some("stop")));
-        assert!(!was_explicit_operator_stop(Some(
-            "operator steering detected"
-        )));
-        assert!(!was_explicit_operator_stop(None));
-    }
-
-    #[test]
-    fn supervisor_reenables_idle_loop_unless_explicitly_stopped() {
-        assert!(should_auto_reenable_continuous(
-            false,
+    fn disabled_loop_never_gets_driver_authority() {
+        for status in [
             WorkLoopStatus::Idle,
-            Some("operator steering detected"),
-        ));
-        assert!(!should_auto_reenable_continuous(
-            false,
-            WorkLoopStatus::Idle,
-            Some("Operator requested: stop working"),
-        ));
-        assert!(!should_auto_reenable_continuous(
-            false,
             WorkLoopStatus::Paused,
-            Some("operator steering detected"),
-        ));
-        assert!(!should_auto_reenable_continuous(
-            true,
-            WorkLoopStatus::Idle,
-            Some("operator steering detected"),
-        ));
+            WorkLoopStatus::AwaitingHarnessTurn,
+        ] {
+            assert!(!supervisor_allows_pi_driver(false, status));
+            assert!(!supervisor_should_start_pi_driver(false, status, true));
+        }
     }
 
     #[test]

@@ -94,6 +94,16 @@ try {
   assert.equal(state.clearPublishedAttachmentEnvironment("promoted-session-a"), false);
   assert.equal(state.clearPublishedAttachmentEnvironment("promoted-session-b"), true);
 
+  function bindPrimaryCheckout(runtime) {
+    runtime.projectBindingDecisions[runtime.sessionFrameKey] = {
+      state: "BOUND",
+      selected_project_root: runtime.sessionCwd,
+      selected_worktree_root: runtime.sessionCwd,
+      continuity_id: runtime.continuityId,
+      working_subpath_id: "primary",
+    };
+  }
+
   const trajectorySnapshot = (root, continuityId, scopeId, goal) => ({
     session_id: state.getSessionFrameKey(),
     trajectory_id: `trajectory:${scopeId}:${continuityId}`,
@@ -195,6 +205,9 @@ try {
     runtime.localFailures = ["failure-a"];
     runtime.activeFrameId = "frame-a";
     runtime.continuityId = "cont-a";
+    state.setLastTrajectoryClarity(trajectorySnapshot("/tmp/project-a", "cont-a", "project:a", "unbound"));
+    assert.equal(state.getLastTrajectoryClarity(), null, "attachment alone cannot authorize a checkout cache");
+    bindPrimaryCheckout(runtime);
     state.setActiveWorkpointPacket({
       project_root: "/tmp/project-a",
       continuity_id: "cont-a",
@@ -214,6 +227,7 @@ try {
     runtime.localFailures = ["failure-b"];
     runtime.activeFrameId = "frame-b";
     runtime.continuityId = "cont-b";
+    bindPrimaryCheckout(runtime);
     state.setActiveWorkpointPacket({
       project_root: "/tmp/project-b",
       continuity_id: "cont-b",

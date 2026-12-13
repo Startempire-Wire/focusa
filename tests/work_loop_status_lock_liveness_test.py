@@ -22,7 +22,7 @@ class WorkLoopStatusLockLiveness(unittest.TestCase):
         body = function_body("status", "status_deep")
         self.assertIn("state.focusa.read().await.clone()", body)
         self.assertNotIn("let s = state.focusa.read().await;", body)
-        for awaited in ["state.writer_claims.read().await", "state.pi_rpc_session.lock().await", "worktree_status_snapshot(&scope_root).await"]:
+        for awaited in ["state.writer_claims.read().await", "state.pi_rpc_sessions.slot(binding).await", "slot.lock().await", "worktree_status_snapshot(&scope_root).await"]:
             self.assertIn(awaited, body)
 
 if __name__ == "__main__":

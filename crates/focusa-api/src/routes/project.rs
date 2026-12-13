@@ -3441,16 +3441,25 @@ fn focusa_data_dir() -> PathBuf {
         .join("data")
 }
 
-fn project_card_weights_path() -> PathBuf {
-    focusa_data_dir().join("project_card_signal_weights.json")
+// Legacy aggregate files have no trustworthy Workstream identity. Keep them
+// intact for audit, never use them as another Workstream's learning history.
+fn project_card_dir(key: &WorkstreamKey) -> PathBuf {
+    focusa_data_dir()
+        .join("runtime")
+        .join("project-cards")
+        .join(key.storage_key())
 }
 
-fn project_card_runs_path() -> PathBuf {
-    focusa_data_dir().join("project_card_algorithm_runs.jsonl")
+fn project_card_weights_path(key: &WorkstreamKey) -> PathBuf {
+    project_card_dir(key).join("project_card_signal_weights.json")
 }
 
-fn project_card_outcomes_path() -> PathBuf {
-    focusa_data_dir().join("project_card_algorithm_outcomes.jsonl")
+fn project_card_runs_path(key: &WorkstreamKey) -> PathBuf {
+    project_card_dir(key).join("project_card_algorithm_runs.jsonl")
+}
+
+fn project_card_outcomes_path(key: &WorkstreamKey) -> PathBuf {
+    project_card_dir(key).join("project_card_algorithm_outcomes.jsonl")
 }
 
 fn project_session_transfers_path(root_scope: &ScopeRef) -> PathBuf {
@@ -3473,8 +3482,8 @@ fn default_project_card_weights() -> BTreeMap<String, f64> {
     ])
 }
 
-fn load_project_card_weights() -> BTreeMap<String, f64> {
-    fs::read_to_string(project_card_weights_path())
+fn load_project_card_weights(key: &WorkstreamKey) -> BTreeMap<String, f64> {
+    fs::read_to_string(project_card_weights_path(key))
         .ok()
         .and_then(|text| serde_json::from_str::<BTreeMap<String, f64>>(&text).ok())
         .map(|weights| {
@@ -3486,8 +3495,8 @@ fn load_project_card_weights() -> BTreeMap<String, f64> {
         .unwrap_or_else(default_project_card_weights)
 }
 
-fn persist_project_card_weights(weights: &BTreeMap<String, f64>) {
-    let path = project_card_weights_path();
+fn persist_project_card_weights(key: &WorkstreamKey, weights: &BTreeMap<String, f64>) {
+    let path = project_card_weights_path(key);
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -3519,12 +3528,13 @@ fn update_project_card_weights(
 }
 
 fn projected_project_card_weights(
+    key: &WorkstreamKey,
     prediction_accuracy: f64,
     evaluated_predictions: usize,
 ) -> BTreeMap<String, f64> {
     // Read-only projection for hot GET /project/card; persisted learning happens on explicit outcomes.
     update_project_card_weights(
-        load_project_card_weights(),
+        load_project_card_weights(key),
         prediction_accuracy,
         evaluated_predictions,
     )
@@ -3541,32 +3551,39 @@ fn append_jsonl(path: PathBuf, record: &Value) {
     }
 }
 
-fn append_project_card_algorithm_run(run: &Value) {
-    append_jsonl(project_card_runs_path(), run);
+fn append_project_card_algorithm_run(key: &WorkstreamKey, run: &Value) {
+    append_jsonl(project_card_runs_path(key), run);
 }
 
-fn append_project_card_algorithm_outcome(outcome: &Value) {
-    append_jsonl(project_card_outcomes_path(), outcome);
+fn append_project_card_algorithm_outcome(key: &WorkstreamKey, outcome: &Value) {
+    append_jsonl(project_card_outcomes_path(key), outcome);
 }
 
 fn append_project_session_transfer(root_scope: &ScopeRef, record: &Value) {
     append_jsonl(project_session_transfers_path(root_scope), record);
 }
 
-fn project_card_run_exists(algorithm_run_id: &str) -> bool {
-    let needle = format!(
-        "\"algorithm_run_id\":\"{}\"",
-        algorithm_run_id.replace('"', "")
-    );
-    fs::read_to_string(project_card_runs_path())
-        .map(|text| text.lines().any(|line| line.contains(&needle)))
-        .unwrap_or(false)
+fn project_card_run_exists(key: &WorkstreamKey, algorithm_run_id: &str) -> bool {
+    use std::io::BufRead;
+    let Ok(file) = fs::File::open(project_card_runs_path(key)) else {
+        return false;
+    };
+    std::io::BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .any(|line| {
+            serde_json::from_str::<Value>(&line).is_ok_and(|row| {
+                row["algorithm_run_id"].as_str() == Some(algorithm_run_id)
+                    && row["continuity_id"].as_str() == Some(key.continuity_id.as_str())
+                    && row["project_root"].as_str() == key.root_scope.root_path.to_str()
+            })
+        })
 }
 
-fn update_weights_from_algorithm_outcome(score: f64) -> BTreeMap<String, f64> {
-    let weights = load_project_card_weights();
+fn update_weights_from_algorithm_outcome(key: &WorkstreamKey, score: f64) -> BTreeMap<String, f64> {
+    let weights = load_project_card_weights(key);
     let updated = update_project_card_weights(weights, score.clamp(0.0, 1.0), 1);
-    persist_project_card_weights(&updated);
+    persist_project_card_weights(key, &updated);
     updated
 }
 
@@ -3993,6 +4010,7 @@ fn project_success_sequence(
 
 #[allow(clippy::too_many_arguments)]
 fn project_card_algorithmic_scores(
+    key: &WorkstreamKey,
     trajectory_present: bool,
     ontology_objects: usize,
     evidence_refs: usize,
@@ -4004,7 +4022,7 @@ fn project_card_algorithmic_scores(
     average_outcome_score: f64,
     recent_outcome_score: f64,
 ) -> Value {
-    let weights = projected_project_card_weights(prediction_accuracy, evaluated_predictions);
+    let weights = projected_project_card_weights(key, prediction_accuracy, evaluated_predictions);
     let w = |key: &str, fallback: f64| {
         weights
             .get(key)
@@ -4068,9 +4086,9 @@ fn project_card_algorithmic_scores(
             "normalized_weighted_score", "sigmoid", "logit", "softmax", "expected_value", "exponential_decay", "ema", "z_score", "brier_score", "log_loss"
         ],
         "storage": {
-            "weights_path": project_card_weights_path().to_string_lossy(),
-            "runs_path": project_card_runs_path().to_string_lossy(),
-            "outcomes_path": project_card_outcomes_path().to_string_lossy(),
+            "weights_path": project_card_weights_path(key).to_string_lossy(),
+            "runs_path": project_card_runs_path(key).to_string_lossy(),
+            "outcomes_path": project_card_outcomes_path(key).to_string_lossy(),
             "persistence": "jsonl_algorithm_runs_plus_compact_weights_json",
             "portable": true
         },
@@ -4116,9 +4134,12 @@ fn scoped_trajectory_record<'a>(
     project_root: Option<&str>,
     continuity_id: Option<&str>,
 ) -> Option<&'a focusa_core::types::TrajectoryProjectionRecord> {
+    let project_root = clean(project_root)?;
+    let continuity_id = clean(continuity_id)?;
     let matches_scope = |record: &&focusa_core::types::TrajectoryProjectionRecord| {
-        project_root.is_none_or(|root| record.project_root.as_deref() == Some(root))
-            && continuity_id.is_none_or(|id| record.continuity_id.as_deref() == Some(id))
+        record.canonical
+            && record.project_root.as_ref() == Some(&project_root)
+            && record.continuity_id.as_ref() == Some(&continuity_id)
     };
     if let Some(active_trajectory_id) = active_trajectory_id
         && let Some(record) = records
@@ -4137,19 +4158,33 @@ fn scoped_workpoint_record<'a>(
     project_root: Option<&str>,
     continuity_id: Option<&str>,
 ) -> Option<&'a focusa_core::types::WorkpointRecord> {
-    let matches_scope = |record: &&focusa_core::types::WorkpointRecord| {
-        project_root.is_none_or(|root| record.project_root.as_deref() == Some(root))
-            && continuity_id.is_none_or(|id| record.continuity_id.as_deref() == Some(id))
-    };
-    if let Some(active_workpoint_id) = active_workpoint_id
-        && let Some(record) = records
-            .iter()
-            .rev()
-            .find(|record| matches_scope(record) && record.workpoint_id == *active_workpoint_id)
-    {
-        return Some(record);
-    }
-    records.iter().rev().find(matches_scope)
+    let project_root = clean(project_root)?;
+    let continuity_id = clean(continuity_id)?;
+    records.iter().rev().find(|record| {
+        record.canonical
+            && record.status == focusa_core::types::WorkpointStatus::Active
+            && record.project_root.as_ref() == Some(&project_root)
+            && record.continuity_id.as_ref() == Some(&continuity_id)
+            && active_workpoint_id.is_none_or(|id| record.workpoint_id == *id)
+    })
+}
+
+fn project_card_snapshot(
+    state: &focusa_core::types::FocusaState,
+    scope: &ScopeContext,
+) -> Option<focusa_core::types::FocusaState> {
+    // Filter before recent-item limits, aggregation, inference or scoring.
+    let mut scoped = super::ontology::scoped_ontology_state(state, scope)?;
+    let subpath = scope.working_subpath_id.as_deref().unwrap_or("primary");
+    scoped
+        .workpoint
+        .records
+        .retain(|record| super::workpoint::record_working_subpath_id(record) == subpath);
+    scoped.trajectory.records.retain(|record| {
+        record.canonical
+            && record.hlt_status != focusa_core::types::HltStatus::PreviousValidFallback
+    });
+    Some(scoped)
 }
 
 async fn card(
@@ -4169,14 +4204,31 @@ async fn card(
         .get("project_identity")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    let focusa = state.focusa.read().await;
-    let project_root = project
-        .get("project_root")
-        .and_then(Value::as_str)
-        .or(query.project_root.as_deref());
+    let project_root = project.get("project_root").and_then(Value::as_str);
+    let Some(card_key) = request_scope.require_workstream_key().ok().filter(|key| {
+        project_root.is_some()
+            && project_root == key.root_scope.root_path.to_str()
+            && query
+                .continuity_id
+                .as_deref()
+                .is_none_or(|id| id == key.continuity_id)
+            && identity_payload["canonical"] == true
+            && project["status"] == "verified"
+    }) else {
+        return Json(json!({"status":"advisory", "canonical":false,
+            "failure_class":"exact_workstream_required", "project_identity":project,
+            "next_tools":["focusa_project_verify", "focusa_workpoint_resume"]}));
+    };
+    let snapshot = state.focusa.read().await;
+    let Some(focusa) = project_card_snapshot(&snapshot, &request_scope) else {
+        return Json(
+            json!({"status":"advisory", "canonical":false, "failure_class":"exact_workstream_required"}),
+        );
+    };
+    drop(snapshot);
     let trajectory_record = scoped_trajectory_record(
         &focusa.trajectory.records,
-        focusa.trajectory.active_trajectory_id.as_deref(),
+        None,
         project_root,
         request_scope.continuity_id.as_deref(),
     );
@@ -4201,7 +4253,7 @@ async fn card(
         .unwrap_or(Value::Null);
     let active_workpoint = scoped_workpoint_record(
         &focusa.workpoint.records,
-        focusa.workpoint.active_workpoint_id.as_ref(),
+        trajectory_record.and_then(|record| record.active_workpoint_id.as_ref()),
         project_root,
         request_scope.continuity_id.as_deref(),
     )
@@ -4322,7 +4374,7 @@ async fn card(
         .map(chrono::DateTime::to_rfc3339);
     drop(focusa);
 
-    let recent_algorithm_outcomes = recent_jsonl_values(project_card_outcomes_path(), 20);
+    let recent_algorithm_outcomes = recent_jsonl_values(project_card_outcomes_path(&card_key), 20);
     let (outcome_count, average_outcome_score, recent_outcome_score) =
         project_card_outcome_stats(&recent_algorithm_outcomes);
     let efficiency_summary = project_card_efficiency_summary(&recent_algorithm_outcomes);
@@ -4394,6 +4446,7 @@ async fn card(
         .map(|items| items.len())
         .unwrap_or(0);
     let algorithmic_intelligence = project_card_algorithmic_scores(
+        &card_key,
         !bootstrap_needed,
         ontology.get("objects").and_then(Value::as_u64).unwrap_or(0) as usize,
         reference_handles + workpoint_verifications,
@@ -4406,21 +4459,25 @@ async fn card(
         recent_outcome_score,
     );
     let algorithm_run_id = uuid::Uuid::now_v7().to_string();
-    append_project_card_algorithm_run(&json!({
-        "algorithm_run_id": algorithm_run_id,
-        "ts": chrono::Utc::now().to_rfc3339(),
-        "project_root": project.get("project_root").and_then(Value::as_str).unwrap_or("unknown"),
-        "current_ask": current_ask,
-        "signals": algorithmic_intelligence.get("signals").cloned().unwrap_or(Value::Null),
-        "learned_weights": algorithmic_intelligence.get("learned_weights").cloned().unwrap_or(Value::Null),
-        "scores": algorithmic_intelligence.get("scores").cloned().unwrap_or(Value::Null),
-        "action_probabilities": algorithmic_intelligence.get("action_probabilities").cloned().unwrap_or(Value::Null),
-        "expected_utility": algorithmic_intelligence.get("expected_utility").cloned().unwrap_or(Value::Null),
-        "outcome_learning": algorithmic_intelligence.get("outcome_learning").cloned().unwrap_or(Value::Null),
-        "efficiency_summary": efficiency_summary,
-        "prediction_feed": {"elapsed_and_tokens_included": true, "waypoint_accomplishments_included": true},
-        "formula_version": "project_card_algorithmic_intelligence.v3"
-    }));
+    append_project_card_algorithm_run(
+        &card_key,
+        &json!({
+            "continuity_id": card_key.continuity_id,
+            "algorithm_run_id": algorithm_run_id,
+            "ts": chrono::Utc::now().to_rfc3339(),
+            "project_root": project.get("project_root").and_then(Value::as_str).unwrap_or("unknown"),
+            "current_ask": current_ask,
+            "signals": algorithmic_intelligence.get("signals").cloned().unwrap_or(Value::Null),
+            "learned_weights": algorithmic_intelligence.get("learned_weights").cloned().unwrap_or(Value::Null),
+            "scores": algorithmic_intelligence.get("scores").cloned().unwrap_or(Value::Null),
+            "action_probabilities": algorithmic_intelligence.get("action_probabilities").cloned().unwrap_or(Value::Null),
+            "expected_utility": algorithmic_intelligence.get("expected_utility").cloned().unwrap_or(Value::Null),
+            "outcome_learning": algorithmic_intelligence.get("outcome_learning").cloned().unwrap_or(Value::Null),
+            "efficiency_summary": efficiency_summary,
+            "prediction_feed": {"elapsed_and_tokens_included": true, "waypoint_accomplishments_included": true},
+            "formula_version": "project_card_algorithmic_intelligence.v3"
+        }),
+    );
     let next_gap = trajectory_stg
         .clone()
         .filter(|value| !value.trim().is_empty())
@@ -4561,6 +4618,13 @@ async fn card(
         "status": "completed",
         "schema": "focusa.project_card.v1",
         "advisory_only": true,
+        "context_scope": {
+            "schema": "focusa.project_card_context_scope.v1",
+            "project_root": card_key.root_scope.root_path,
+            "continuity_id": card_key.continuity_id,
+            "working_subpath_id": request_scope.working_subpath_id.as_deref().unwrap_or("primary"),
+            "session_id": request_scope.session_id,
+        },
         "project_identity": project,
         "trajectory": trajectory,
         "ontology": ontology,
@@ -5066,7 +5130,10 @@ async fn session_transfer(
     }))
 }
 
-async fn card_outcome(Json(body): Json<ProjectCardOutcomeRequest>) -> Json<Value> {
+async fn card_outcome(
+    scope: ScopeContext,
+    Json(body): Json<ProjectCardOutcomeRequest>,
+) -> Json<Value> {
     let algorithm_run_id = body.algorithm_run_id.trim();
     if algorithm_run_id.is_empty() || body.actual_outcome.trim().is_empty() {
         return Json(json!({
@@ -5076,7 +5143,14 @@ async fn card_outcome(Json(body): Json<ProjectCardOutcomeRequest>) -> Json<Value
             "next_tools": ["focusa_project_card"]
         }));
     }
-    if !project_card_run_exists(algorithm_run_id) {
+    let Some(key) = scope.require_workstream_key().ok().filter(|key| {
+        body.project_root
+            .as_deref()
+            .is_none_or(|root| Some(root) == key.root_scope.root_path.to_str())
+    }) else {
+        return Json(json!({"status":"blocked", "failure_class":"exact_workstream_required"}));
+    };
+    if !project_card_run_exists(&key, algorithm_run_id) {
         return Json(json!({
             "status": "not_found",
             "failure_class": "not_found",
@@ -5086,13 +5160,14 @@ async fn card_outcome(Json(body): Json<ProjectCardOutcomeRequest>) -> Json<Value
         }));
     }
     let score = body.score.unwrap_or(1.0).clamp(0.0, 1.0);
-    let learned_weights = update_weights_from_algorithm_outcome(score);
+    let learned_weights = update_weights_from_algorithm_outcome(&key, score);
     let outcome_id = uuid::Uuid::now_v7().to_string();
     let record = json!({
         "outcome_id": outcome_id,
         "algorithm_run_id": algorithm_run_id,
         "ts": chrono::Utc::now().to_rfc3339(),
-        "project_root": body.project_root,
+        "project_root": key.root_scope.root_path,
+        "continuity_id": key.continuity_id,
         "actual_outcome": body.actual_outcome,
         "score": score,
         "evidence_refs": body.evidence_refs,
@@ -5102,12 +5177,12 @@ async fn card_outcome(Json(body): Json<ProjectCardOutcomeRequest>) -> Json<Value
         "learned_weights_after": learned_weights,
         "formula_version": "project_card_algorithmic_intelligence.v1"
     });
-    append_project_card_algorithm_outcome(&record);
+    append_project_card_algorithm_outcome(&key, &record);
     Json(json!({
         "status": "recorded",
         "schema": "focusa.project_card_algorithm_outcome.v1",
         "outcome": record,
-        "storage": {"outcomes_path": project_card_outcomes_path().to_string_lossy(), "weights_path": project_card_weights_path().to_string_lossy()},
+        "storage": {"outcomes_path": project_card_outcomes_path(&key).to_string_lossy(), "weights_path": project_card_weights_path(&key).to_string_lossy()},
         "flywheel": {"outcome_to_weights": true, "next_tools": ["focusa_project_card", "focusa_predict_record", "focusa_metacog_capture"]}
     }))
 }
@@ -5154,22 +5229,18 @@ fn projection_matches_ladder_events(
     // A project/continuity ledger retains superseded trajectories and older HLT
     // versions of the same trajectory. Only the current HLT version can attest
     // to the active projection's goal and waypoint state.
-    let active_hlt_version = events
-        .iter()
-        .rev()
-        .find(|event| {
-            event.trajectory_id == trajectory.trajectory_id
-                && event.level == TrajectoryLadderLevel::Hlt
-        })
-        .map(|event| event.hlt_version);
-    if !events.is_empty() && active_hlt_version.is_none() {
+    let Some(start) = events.iter().rposition(|event| {
+        event.trajectory_id == trajectory.trajectory_id && event.level == TrajectoryLadderLevel::Hlt
+    }) else {
         return false;
-    }
-    let active_events: Vec<&TrajectoryLadderEvent> = events
+    };
+    // A process-local version may repeat after restart. The commit boundary
+    // prevents an older waypoint or goal from filling a gap in this revision.
+    let active_events: Vec<&TrajectoryLadderEvent> = events[start..]
         .iter()
         .filter(|event| {
             event.trajectory_id == trajectory.trajectory_id
-                && Some(event.hlt_version) == active_hlt_version
+                && event.hlt_version == events[start].hlt_version
         })
         .collect();
     let latest_string = |level| {
@@ -5179,12 +5250,12 @@ fn projection_matches_ladder_events(
             .find(|event| event.level == level)
             .and_then(|event| event.new_value.as_str())
     };
-    let hlt_matches = latest_string(TrajectoryLadderLevel::Hlt)
-        .is_none_or(|value| value == trajectory.long_term_goal);
-    let mlg_matches = latest_string(TrajectoryLadderLevel::Mlg)
-        .is_none_or(|value| trajectory.mid_level_goal.as_deref() == Some(value));
-    let stg_matches = latest_string(TrajectoryLadderLevel::Stg)
-        .is_none_or(|value| trajectory.short_term_goal.as_deref() == Some(value));
+    let hlt_matches =
+        latest_string(TrajectoryLadderLevel::Hlt) == Some(trajectory.long_term_goal.as_str());
+    let mlg_matches =
+        latest_string(TrajectoryLadderLevel::Mlg) == trajectory.mid_level_goal.as_deref();
+    let stg_matches =
+        latest_string(TrajectoryLadderLevel::Stg) == trajectory.short_term_goal.as_deref();
     let event_waypoints: BTreeSet<&str> = active_events
         .iter()
         .filter(|event| event.level == TrajectoryLadderLevel::Waypoint)
@@ -5195,10 +5266,7 @@ fn projection_matches_ladder_events(
         .iter()
         .map(|waypoint| waypoint.waypoint_id.as_str())
         .collect();
-    hlt_matches
-        && mlg_matches
-        && stg_matches
-        && (event_waypoints.is_empty() || event_waypoints == projection_waypoints)
+    hlt_matches && mlg_matches && stg_matches && event_waypoints == projection_waypoints
 }
 
 #[path = "project_trajectory_marker.rs"]
@@ -5361,9 +5429,19 @@ pub(crate) async fn trajectory_guard(
     State(state): State<Arc<AppState>>,
     Json(mut request): Json<TrajectoryGuardRequest>,
 ) -> (axum::http::StatusCode, Json<Value>) {
-    if request.continuity_id.is_none() {
-        request.continuity_id = scope.continuity_id;
+    if let Err(rejection) = super::trajectory::check_request_scope(
+        &scope,
+        request.project_root.as_deref(),
+        request.continuity_id.as_deref(),
+        None,
+        None,
+    ) {
+        return rejection;
     }
+    request.project_root =
+        clean(request.project_root.as_deref()).or_else(|| clean(scope.project_root.as_deref()));
+    request.continuity_id =
+        clean(request.continuity_id.as_deref()).or_else(|| clean(scope.continuity_id.as_deref()));
     trajectory_guard_with_limits(
         state,
         request,
@@ -5413,6 +5491,15 @@ fn trajectory_guard_inspection(
         return (
             axum::http::StatusCode::BAD_REQUEST,
             Json(json!({"status":"blocked","code":"SCOPE_REQUIRED"})),
+        );
+    };
+    let Some(continuity) = clean(request.continuity_id.as_deref()) else {
+        return (
+            axum::http::StatusCode::CONFLICT,
+            Json(json!({
+                "status":"blocked", "canonical":false, "code":"WORKSTREAM_SCOPE_REQUIRED",
+                "reason":"Trajectory verification requires an exact Workstream.", "side_effects":false
+            })),
         );
     };
     let canonical_root = match fs::canonicalize(requested_root) {
@@ -5485,36 +5572,19 @@ fn trajectory_guard_inspection(
     }
     let trajectory = {
         let focusa = state.focusa.blocking_read();
-        let mut candidates = focusa.trajectory.records.iter().rev().filter(|record| {
-            record.project_root.as_deref() == Some(project_root.as_str())
-                && request
-                    .continuity_id
-                    .as_deref()
-                    .is_none_or(|continuity| record.continuity_id.as_deref() == Some(continuity))
-        });
-        let trajectory = candidates.next().cloned();
-        let selected_continuity = trajectory
-            .as_ref()
-            .and_then(|record| record.continuity_id.as_deref());
-        if request.continuity_id.is_none()
-            && candidates.any(|record| record.continuity_id.as_deref() != selected_continuity)
-        {
-            return (
-                axum::http::StatusCode::CONFLICT,
-                Json(json!({
-                    "status":"blocked", "canonical":false,
-                    "code":"WORKSTREAM_SCOPE_REQUIRED",
-                    "reason":"continuity_id is required when a project has multiple workstreams"
-                })),
-            );
-        }
-        trajectory
+        scoped_trajectory_record(
+            &focusa.trajectory.records,
+            None,
+            Some(&project_root),
+            Some(&continuity),
+        )
+        .cloned()
     };
-    let events = match state.persistence.read_trajectory_ladder_events(
-        &project_root,
-        request.continuity_id.as_deref(),
-        500,
-    ) {
+    let selected_continuity = Some(continuity.as_str());
+    let events = match state
+        .persistence
+        .read_trajectory_commits(&project_root, selected_continuity)
+    {
         Ok(events) => events,
         Err(error) => {
             return (
@@ -5728,8 +5798,11 @@ fn trajectory_guard_inspection(
             evidence_refs: vec![backup_ref.clone().unwrap_or_default()],
             idempotency_key: request.idempotency_key.clone(),
             lamport_ts: events
-                .last()
-                .map_or(1, |event| event.lamport_ts.saturating_add(1)),
+                .iter()
+                .map(|event| event.lamport_ts)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1),
             timestamp: Utc::now(),
         };
         if let Err(error) = state.persistence.append_trajectory_ladder_events(&[event]) {
@@ -5791,13 +5864,12 @@ pub(crate) fn north_star_workpoint_linkage(
     project_root: &str,
     continuity_id: Option<&str>,
 ) -> Value {
-    let trajectory = focusa.trajectory.records.iter().rev().find(|record| {
-        record.canonical
-            && record.project_root.as_deref() == Some(project_root)
-            && continuity_id
-                .is_none_or(|continuity| record.continuity_id.as_deref() == Some(continuity))
-    });
-    let Some(trajectory) = trajectory else {
+    let Some(trajectory) = scoped_trajectory_record(
+        &focusa.trajectory.records,
+        None,
+        Some(project_root),
+        continuity_id,
+    ) else {
         return json!({
             "status": "missing",
             "reason": "trajectory_scope_missing",
@@ -5818,14 +5890,12 @@ pub(crate) fn north_star_workpoint_linkage(
             "frontier_status": "missing",
         });
     };
-    let active = focusa.workpoint.records.iter().rev().find(|record| {
-        record.workpoint_id == bound_workpoint_id
-            && record.canonical
-            && record.status == focusa_core::types::WorkpointStatus::Active
-            && record.project_root.as_deref() == Some(project_root)
-            && continuity_id
-                .is_none_or(|continuity| record.continuity_id.as_deref() == Some(continuity))
-    });
+    let active = scoped_workpoint_record(
+        &focusa.workpoint.records,
+        Some(&bound_workpoint_id),
+        Some(project_root),
+        continuity_id,
+    );
     match active {
         Some(record) => {
             let action_intent = record.action_intent.as_ref();
@@ -5885,13 +5955,12 @@ fn north_star_depth_projection(
     linkage: &Value,
     depth: &str,
 ) -> Value {
-    let trajectory = focusa.trajectory.records.iter().rev().find(|record| {
-        record.canonical
-            && record.project_root.as_deref() == Some(project_root)
-            && continuity_id
-                .is_none_or(|continuity| record.continuity_id.as_deref() == Some(continuity))
-    });
-    let Some(trajectory) = trajectory else {
+    let Some(trajectory) = scoped_trajectory_record(
+        &focusa.trajectory.records,
+        None,
+        Some(project_root),
+        continuity_id,
+    ) else {
         return json!({
             "schema": "focusa.north_star_projection.v1",
             "depth": depth,
@@ -5912,12 +5981,14 @@ fn north_star_depth_projection(
                 .iter()
                 .find(|waypoint| waypoint.waypoint_id == active_id)
         });
-    let active_workpoint = focusa.workpoint.records.iter().rev().find(|record| {
-        record.canonical
-            && record.status == focusa_core::types::WorkpointStatus::Active
-            && record.project_root.as_deref() == Some(project_root)
-            && continuity_id
-                .is_none_or(|continuity| record.continuity_id.as_deref() == Some(continuity))
+    // The evidence belongs to the linked record, not the last active checkout.
+    let active_workpoint = trajectory.active_workpoint_id.as_ref().and_then(|id| {
+        scoped_workpoint_record(
+            &focusa.workpoint.records,
+            Some(id),
+            Some(project_root),
+            continuity_id,
+        )
     });
     let mut omitted_coverage = match depth {
         "short" => vec![
@@ -6304,8 +6375,10 @@ async fn north_star_gate(
         .filter(|value| !value.is_empty())
         .unwrap_or("manual_gate")
         .to_string();
-    let requested_root = query.project_root.clone();
-    let requested_continuity = query.continuity_id.clone();
+    let requested_root =
+        clean(query.project_root.as_deref()).or_else(|| clean(scope.project_root.as_deref()));
+    let requested_continuity =
+        clean(query.continuity_id.as_deref()).or_else(|| clean(scope.continuity_id.as_deref()));
     let (status_code, Json(mut payload)) = trajectory_guard(
         scope,
         State(state.clone()),
@@ -6528,7 +6601,9 @@ pub(crate) mod tests {
     #[test]
     fn north_star_projection_depths_share_records_and_disclose_omissions() {
         let mut state = focusa_core::types::FocusaState::default();
+        let linked_id = Uuid::now_v7();
         let mut trajectory = focusa_core::types::TrajectoryProjectionRecord {
+            active_workpoint_id: Some(linked_id),
             trajectory_id: "trajectory-1".to_string(),
             project_root: Some("/repo/focusa".to_string()),
             continuity_id: Some("cont-focusa".to_string()),
@@ -6555,6 +6630,7 @@ pub(crate) mod tests {
             .workpoint
             .records
             .push(focusa_core::types::WorkpointRecord {
+                workpoint_id: linked_id,
                 project_root: Some("/repo/focusa".to_string()),
                 continuity_id: Some("cont-focusa".to_string()),
                 status: focusa_core::types::WorkpointStatus::Active,
@@ -6567,7 +6643,28 @@ pub(crate) mod tests {
                 }],
                 ..Default::default()
             });
-        let linkage = json!({"status":"linked","frontier_status":"ready","next_slice":"test"});
+        let mut other = state.workpoint.records[0].clone();
+        other.workpoint_id = Uuid::now_v7();
+        other
+            .blockers
+            .push(focusa_core::types::WorkpointBlockerRecord {
+                reason: "private-other-checkout".into(),
+                severity: None,
+                target_ref: None,
+                status: None,
+            });
+        other.verification_records[0].evidence_ref = Some("private-other-evidence".into());
+        state.workpoint.records.push(other);
+        let linkage = north_star_workpoint_linkage(&state, "/repo/focusa", Some("cont-focusa"));
+        assert_eq!(linkage["workpoint_id"], linked_id.to_string());
+        for missing in [None, Some(" "), Some("foreign")] {
+            let denied = north_star_workpoint_linkage(&state, "/repo/focusa", missing);
+            assert!(!north_star_workpoint_admission_ready(&denied));
+            let empty =
+                north_star_depth_projection(&state, "/repo/focusa", missing, &denied, "full");
+            assert_eq!(empty["status"], "missing");
+            assert!(empty.get("ancestry").is_none());
+        }
 
         let short = north_star_depth_projection(
             &state,
@@ -6615,6 +6712,8 @@ pub(crate) mod tests {
         assert_eq!(short["record_ref"]["trajectory_id"], "trajectory-1");
         assert_eq!(medium["record_ref"]["trajectory_id"], "trajectory-1");
         assert_eq!(full["record_ref"]["trajectory_id"], "trajectory-1");
+        assert_eq!(full["evidence"]["workpoint_id"], linked_id.to_string());
+        assert!(!full.to_string().contains("private-other"));
         assert!(short.get("waypoints").is_none());
         assert!(medium["waypoints"].is_array());
         assert!(medium.get("blockers").is_none());
@@ -6830,14 +6929,82 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn project_card_snapshot_isolates_frames_decisions_counts_and_learning_paths() {
+        use focusa_core::types::{FocusaState, FrameRecord, FrameStatus};
+        let scope = |root: &str, stream: &str| ScopeContext {
+            project_root: Some(root.into()),
+            continuity_id: Some(stream.into()),
+            ..Default::default()
+        };
+        let a = scope("/tmp/project-a", "cont-a");
+        let b = scope("/tmp/project-a", "cont-b");
+        let c = scope("/tmp/project-b", "cont-a");
+        let a_key = a.require_workstream_key().unwrap();
+        let mut state = FocusaState::new();
+        for (owner, title) in [
+            (&a, "retained"),
+            (&b, "foreign-stream"),
+            (&c, "foreign-root"),
+        ] {
+            let mut frame = FrameRecord {
+                id: uuid::Uuid::now_v7(),
+                parent_id: None,
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+                status: FrameStatus::Active,
+                title: title.into(),
+                goal: title.into(),
+                beads_issue_id: title.into(),
+                project_root: owner.project_root.clone(),
+                continuity_id: owner.continuity_id.clone(),
+                tags: vec![],
+                priority_hint: None,
+                ascc_checkpoint_id: None,
+                stats: Default::default(),
+                constraints: vec![],
+                focus_state: Default::default(),
+                temporal_context: None,
+                completed_at: None,
+                completion_reason: None,
+            };
+            frame.focus_state.decisions.push(title.into());
+            state.focus_stack.active_id = Some(frame.id);
+            state.focus_stack.frames.push(frame);
+        }
+        state.reference_index.cold_handle_count = 417;
+        let filtered = project_card_snapshot(&state, &a).unwrap();
+        assert_eq!(filtered.focus_stack.frames.len(), 1);
+        assert_eq!(
+            filtered.focus_stack.frames[0].focus_state.decisions,
+            ["retained"]
+        );
+        assert_eq!(filtered.reference_index.total_handle_count(), 0);
+        assert!(project_card_snapshot(&state, &ScopeContext::default()).is_none());
+        for other in [b, c] {
+            let key = other.require_workstream_key().unwrap();
+            assert_ne!(
+                project_card_weights_path(&a_key),
+                project_card_weights_path(&key)
+            );
+            assert_ne!(
+                project_card_outcomes_path(&a_key),
+                project_card_outcomes_path(&key)
+            );
+            assert_ne!(project_card_runs_path(&a_key), project_card_runs_path(&key));
+        }
+    }
+
+    #[test]
     fn scoped_trajectory_record_prefers_exact_continuity_over_stale_active_id() {
         let mut record_a = focusa_core::types::TrajectoryProjectionRecord::default();
+        record_a.canonical = true;
         record_a.trajectory_id = "project-a-traject-id".to_string();
         record_a.project_root = Some("/tmp/focusa-project-b".to_string());
         record_a.continuity_id = Some("continuity-a".to_string());
         record_a.long_term_goal = "project A".to_string();
 
         let mut record_b = focusa_core::types::TrajectoryProjectionRecord::default();
+        record_b.canonical = true;
         record_b.trajectory_id = "project-b-traject-id".to_string();
         record_b.project_root = Some("/tmp/focusa-project-b".to_string());
         record_b.continuity_id = Some("continuity-b".to_string());
@@ -6862,12 +7029,16 @@ pub(crate) mod tests {
         a.project_root = Some("/tmp/focusa-project-b".to_string());
         a.continuity_id = Some("continuity-a".to_string());
         a.workpoint_id = focusa_core::types::WorkpointId::now_v7();
+        a.canonical = true;
+        a.status = focusa_core::types::WorkpointStatus::Active;
         a.work_item_id = Some("wp-a".to_string());
 
         let mut b = focusa_core::types::WorkpointRecord::default();
         b.workpoint_id = focusa_core::types::WorkpointId::now_v7();
         b.project_root = Some("/tmp/focusa-project-b".to_string());
         b.continuity_id = Some("continuity-b".to_string());
+        b.canonical = true;
+        b.status = focusa_core::types::WorkpointStatus::Active;
         b.work_item_id = Some("wp-b".to_string());
 
         let records = vec![a, b];
@@ -7726,16 +7897,41 @@ pub(crate) mod tests {
             3,
         );
         current_goal.trajectory_id = current.trajectory_id.clone();
+        let mut middle = guard_test_event(
+            TrajectoryLadderLevel::Mlg,
+            "current-middle",
+            Some("current-goal"),
+            None,
+            json!("Current middle"),
+            4,
+        );
+        let mut short = guard_test_event(
+            TrajectoryLadderLevel::Stg,
+            "current-short",
+            Some("current-middle"),
+            None,
+            json!("Current short"),
+            5,
+        );
         let mut current_waypoint = guard_test_event(
             TrajectoryLadderLevel::Waypoint,
             "current-waypoint",
-            Some("current-goal"),
+            Some("current-short"),
             Some("current:waypoint"),
             json!("Current waypoint"),
-            4,
+            6,
         );
-        current_waypoint.trajectory_id = current.trajectory_id.clone();
-        let events = vec![old_goal, old_waypoint, current_goal, current_waypoint];
+        for event in [&mut middle, &mut short, &mut current_waypoint] {
+            event.trajectory_id = current.trajectory_id.clone();
+        }
+        let events = vec![
+            old_goal,
+            old_waypoint,
+            current_goal,
+            middle,
+            short,
+            current_waypoint,
+        ];
         assert!(projection_matches_ladder_events(&current, &events));
         assert!(trajectory_causal_chain_valid(&events));
         let mut mismatched = current;
@@ -7797,6 +7993,45 @@ pub(crate) mod tests {
                 current_waypoint
             ]
         ));
+    }
+
+    #[test]
+    fn trajectory_guard_uses_the_latest_commit_after_clock_reset() {
+        let (goal, current) = workstream_marker_fixture("trajectory:test", "continuity:test");
+        for prior_version in [37268, 1] {
+            let mut previous = guard_test_event(
+                TrajectoryLadderLevel::Hlt,
+                "prior",
+                None,
+                None,
+                json!("Old"),
+                prior_version,
+            );
+            previous.hlt_version = prior_version;
+            let mut stale = guard_test_event(
+                TrajectoryLadderLevel::Waypoint,
+                "prior-child",
+                Some("prior"),
+                Some("stale"),
+                json!("Stale"),
+                prior_version + 1,
+            );
+            stale.hlt_version = prior_version;
+            let mut events = vec![previous, stale];
+            events.extend(current.iter().cloned());
+            let (_, guard) =
+                build_trajectory_guard("/tmp/focusa-test", Some(&goal), &events, &json!({}));
+            assert!(guard.projection_matches_ledger && guard.causal_chain_valid);
+            assert_eq!(guard.expected_hlt_version, 1);
+            for missing in 1..current.len() {
+                let mut incomplete = events.clone();
+                incomplete.remove(2 + missing);
+                assert!(!projection_matches_ladder_events(&goal, &incomplete));
+            }
+            assert!(!projection_matches_ladder_events(&goal, &[]));
+            events.last_mut().unwrap().object_id = Some("wrong".into());
+            assert!(!projection_matches_ladder_events(&goal, &events));
+        }
     }
 
     #[test]

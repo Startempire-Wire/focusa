@@ -18,7 +18,18 @@ async fn rejected_context_write_preserves_memory_and_emits_no_success() {
     {
         let mut current = state.focusa.write().await;
         current.work_loop.execution_scope = Some(key.clone());
-        current.work_loop.execution_work_item_id = Some("fixture-write-rejection-task".into());
+        let record = focusa_core::types::WorkpointRecord {
+            workpoint_id: Uuid::now_v7(),
+            project_root: Some(key.root_scope.root_path.to_string_lossy().into_owned()),
+            continuity_id: Some(key.continuity_id.clone()),
+            work_item_id: Some("fixture-write-rejection-task".into()),
+            canonical: true,
+            status: focusa_core::types::WorkpointStatus::Active,
+            ..Default::default()
+        };
+        current.work_loop.execution_work_item_id = record.work_item_id.clone();
+        current.work_loop.execution_workpoint_id = Some(record.workpoint_id);
+        current.workpoint.records.push(record);
     }
     let path = crate::routes::events_sqlite::focusa_db_path(&state.config.data_dir);
     let connection = rusqlite::Connection::open(path).unwrap();

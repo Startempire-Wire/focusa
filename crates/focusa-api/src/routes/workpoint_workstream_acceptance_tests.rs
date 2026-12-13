@@ -17,7 +17,7 @@ mod workstream_acceptance {
             .clone()
             .oneshot(
                 Request::builder()
-                    .method("POST")
+                    .method(if body.is_null() { "GET" } else { "POST" })
                     .uri(path)
                     .header("content-type", "application/json")
                     .header("x-scope-project-root", root)
@@ -141,15 +141,40 @@ mod workstream_acceptance {
         .unwrap();
         let before = {
             let mut s = state.focusa.write().await;
-            s.work_loop.execution_scope = Some(foreign);
+            s.work_loop.execution_scope = Some(foreign.clone());
+            s.work_loop.execution_work_item_id = Some("foreign-root-716".into());
+            s.work_loop.execution_workpoint_id = Some(Uuid::now_v7());
+            s.work_loop.current_task = Some(focusa_core::types::SpecLinkedTaskPacket {
+                work_item_id: "foreign-child-716".into(),
+                ..Default::default()
+            });
+            s.work_loop.last_safe_reentry_prompt_basis = Some("foreign-private-716".into());
             s.work_loop.enabled = true;
             s.work_loop.status = focusa_core::types::WorkLoopStatus::Paused;
             serde_json::to_value(&s.work_loop).unwrap()
         };
+        let foreign_key = crate::routes::work_loop::writer_claim_key_for_partition(
+            &foreign.root_scope.root_path.to_string_lossy(),
+            &foreign.continuity_id,
+            "foreign-root-716",
+        );
         let mut receipts = Vec::new();
         let mut checkpoint_ids = Vec::new();
         let sessions = [Uuid::now_v7().to_string(), Uuid::now_v7().to_string()];
         for round in 0..3 {
+            if round == 1 {
+                let now = chrono::Utc::now();
+                state.writer_claims.write().await.insert(
+                    foreign_key.clone(),
+                    crate::server::WriterLease {
+                        writer_id: "foreign-writer-716".into(),
+                        fencing_token: 716,
+                        acquired_at: now,
+                        renewed_at: now,
+                        expires_at: now + chrono::Duration::minutes(10),
+                    },
+                );
+            }
             for (index, continuity) in ["acceptance-a", "acceptance-b"].into_iter().enumerate() {
                 let session = &sessions[index];
                 let (guard_status, Json(guard)) = crate::routes::project::trajectory_guard(
@@ -210,8 +235,33 @@ mod workstream_acceptance {
                     resumed["workpoint_id"], checkpoint["workpoint_id"],
                     "{resumed}"
                 );
-                if round == 0 && index == 1 {
+                if index == 1 {
                     let control = crate::routes::work_loop::router().with_state(state.clone());
+                    for path in [
+                        "/v1/work-loop/status?summary_only=true",
+                        "/v1/work-loop/status",
+                        "/v1/work-loop/status/deep",
+                        "/v1/work-loop/health",
+                        "/v1/work-loop/checkpoints",
+                    ] {
+                        let (status, observed) =
+                            request(&control, &root, continuity, path, Value::Null).await;
+                        assert_eq!(status, StatusCode::OK, "{path}: {observed}");
+                        assert_eq!(observed["code"], "FOREIGN_EXECUTION_LOOP");
+                        assert_eq!(observed["active_workpoint"]["active"]["work_item_id"], task);
+                        assert_eq!(observed["dispatch_readiness"]["ready"], false);
+                        assert!(observed["current_task"].is_null());
+                        assert!(observed.get("active_writer").is_none());
+                        assert!(
+                            observed["execution_partition"]
+                                .get("writer_claim_key")
+                                .is_none()
+                        );
+                        assert!(
+                            !observed.to_string().contains("foreign-"),
+                            "{path}: {observed}"
+                        );
+                    }
                     let (status, denied) = request(
                         &control,
                         &root,
@@ -222,9 +272,11 @@ mod workstream_acceptance {
                     .await;
                     assert_eq!(status, StatusCode::CONFLICT, "{denied}");
                     assert_eq!(denied["code"], "FOREIGN_EXECUTION_LOOP", "{denied}");
-                    for (workpoint, expected) in
-                        [(&checkpoint_ids[0], false), (&checkpoint_ids[1], true)]
-                    {
+                    let latest = checkpoint_ids.len() - 1;
+                    for (workpoint, expected) in [
+                        (&checkpoint_ids[latest - 1], false),
+                        (&checkpoint_ids[latest], true),
+                    ] {
                         let (status, result) = request(
                             &app, &root, continuity, "/v1/workpoint/evidence/link",
                             json!({"workpoint_id":workpoint, "target_ref":task,
@@ -298,7 +350,18 @@ mod workstream_acceptance {
             serde_json::to_value(&state.focusa.read().await.work_loop).unwrap(),
             before
         );
-        assert!(state.writer_claims.read().await.is_empty());
+        {
+            let claims = state.writer_claims.read().await;
+            assert_eq!(claims.len(), 1);
+            let lease = &claims[&foreign_key];
+            assert_eq!(lease.writer_id, "foreign-writer-716");
+            assert_eq!(lease.fencing_token, 716);
+            assert_eq!(lease.renewed_at, lease.acquired_at);
+            assert_eq!(
+                lease.expires_at,
+                lease.acquired_at + chrono::Duration::minutes(10)
+            );
+        }
         assert_eq!(receipts.len(), 6);
         assert_eq!(checkpoint_ids.len(), 6);
         assert_eq!(backup_names(), backups_before);

@@ -9,7 +9,13 @@ const enabled = process.env.FOCUSA_LIVE_SESSION_ROUTING === '1';
 
 test('native input fidelity and session switches never borrow the previous actor', {
   skip: !enabled, timeout: 120_000,
-}, async () => {
+}, () => exerciseNativeRouting(false));
+
+test('a fresh native actor can read a saved Workpoint without borrowing its attachment', {
+  skip: process.env.FOCUSA_LIVE_FRESH_ACTOR !== '1', timeout: 120_000,
+}, () => exerciseNativeRouting(true));
+
+async function exerciseNativeRouting(freshActor) {
   const required = name => {
     assert.ok(process.env[name], `${name} is required for explicit read-only integration scope`);
     return process.env[name];
@@ -19,7 +25,7 @@ test('native input fidelity and session switches never borrow the previous actor
   const expectedWorkpoint = required('FOCUSA_LIVE_WORKPOINT_ID');
   const sdk = resolve(required('FOCUSA_NATIVE_PI_SDK_ROOT'), 'dist/core');
   const source = resolve(dirname(fileURLToPath(import.meta.url)), '../src');
-  const evidence = required('FOCUSA_LIVE_SESSION_ROUTING_EVIDENCE');
+  const evidence = required(freshActor ? 'FOCUSA_LIVE_FRESH_ACTOR_EVIDENCE' : 'FOCUSA_LIVE_SESSION_ROUTING_EVIDENCE');
   const sshConfig = required('FOCUSA_LIVE_SDK_SSH_CONFIG');
   const sshAlias = required('FOCUSA_LIVE_SDK_SSH_ALIAS');
   const started = Date.now();
@@ -113,6 +119,17 @@ except urllib.error.HTTPError as y:print(json.dumps({'status':y.code,'body':y.re
     await execute('focusa_workpoint_resume', resumeArgs);
     const sid = session.getSessionId();
     assert.equal(observed.at(-1)?.selected_session_id, sid);
+    if (freshActor) {
+      assert.equal(before.details.action_authority_for_current_ask, false);
+      const live = state.attachmentRuntimeRegistry.boundSessionAttachment(sid);
+      assert.notEqual(live?.workstream.continuity_id, continuity, 'selector must not adopt saved continuity');
+      const lookup = await execute('focusa_workpoint_resume', resumeArgs);
+      assert.notEqual(lookup.details?.action_authority_for_current_ask, true);
+      assert.equal(state.attachmentRuntimeRegistry.boundSessionAttachment(sid), live);
+      assert.ok(!report.requests.some(r => r.path.includes('background-jobs')));
+      report.status = 'saved_record_read_without_attachment_or_execution';
+      return;
+    }
     const runtimeState = () => {
       const key = state.attachmentRuntimeRegistry.boundSessionAttachment(sid);
       assert.ok(key && key.workstream.root_scope.root_path === root && key.workstream.continuity_id === continuity);
@@ -192,4 +209,4 @@ except urllib.error.HTTPError as y:print(json.dumps({'status':y.code,'body':y.re
     report.elapsed_seconds = (Date.now() - started) / 1000;
     writeFileSync(evidence, JSON.stringify(report, null, 2));
   }
-});
+}

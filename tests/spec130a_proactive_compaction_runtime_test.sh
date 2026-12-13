@@ -87,6 +87,7 @@ function harness(
     sessionManager: {
       getBranch: () => branch,
       getSessionId: () => "spec130a-session",
+      getSessionFile: () => undefined,
     },
     compact(options) {
       compactCalls.push(options);
@@ -172,7 +173,8 @@ await completed.handlers.get("session_shutdown")({ type: "session_shutdown" }, c
 resetCompactionLeaseForTest();
 const rejected = harness(largeBranch);
 await rejected.handlers.get("agent_settled")({ type: "agent_settled" }, rejected.ctx);
-const exactReject = await rejected.handlers.get("session_before_compact")(
+assert.equal(rejected.compactCalls.length, 1, "preflight must start one attempt");
+const exactResult = await rejected.handlers.get("session_before_compact")(
   {
     preparation: {
       messagesToSummarize: [message("tiny", 100).message],
@@ -183,9 +185,12 @@ const exactReject = await rejected.handlers.get("session_before_compact")(
   },
   rejected.ctx,
 );
-assert.deepEqual(exactReject, { cancel: true });
+assert.equal(exactResult, undefined, "a smaller exact preparation must not veto an accepted Pi attempt");
+assert.ok(rejected.events.some((entry) => entry.data.kind === "native_eligibility_observed"));
+assert.ok(!rejected.events.some((entry) => entry.data.kind === "eligibility_rejected"));
+// A cancellation from Pi is still terminal for this attempt.
 rejected.compactCalls[0].onError(new Error("Compaction cancelled"));
-assert.ok(rejected.events.some((entry) => entry.data.kind === "eligibility_rejected"));
+assert.equal(rejected.compactCalls.length, 1);
 assert.ok(!rejected.events.some((entry) => entry.data.kind === "retry_scheduled"));
 await rejected.handlers.get("session_shutdown")({ type: "session_shutdown" }, rejected.ctx);
 
@@ -259,10 +264,13 @@ const terminalTransport = harness(largeBranch, {
   ...DEFAULT_PROACTIVE_COMPACTION_POLICY,
   cooldownMs: 20,
 });
+// Rehydrate policy from this branch, not the previous cancellation fixture.
+await terminalTransport.handlers.get("session_start")({ type: "session_start" }, terminalTransport.ctx);
 await terminalTransport.handlers.get("agent_settled")(
   { type: "agent_settled" },
   terminalTransport.ctx,
 );
+assert.equal(terminalTransport.compactCalls.length, 1, JSON.stringify(terminalTransport.events.map(e => e.data.kind)));
 terminalTransport.compactCalls[0].onError(new Error("Summarization failed: WebSocket error"));
 terminalTransport.compactCalls[0].onError(
   new Error("Cannot read properties of undefined (reading 'signal')"),

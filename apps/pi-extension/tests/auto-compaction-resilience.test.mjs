@@ -89,7 +89,7 @@ test("transient provider failures retain the Spec130A one-retry budget", () => {
   assert.match(source, /failed after \$\{failedAttempts\} attempt/);
 });
 
-test("pressure invokes compaction only after preflight and exact live eligibility", () => {
+test("preflight gates requests; live estimates never cancel an accepted summary", () => {
   assert.ok(
     indexSource.indexOf("registerAutoCompaction(") < indexSource.indexOf("registerCompaction(pi)"),
     "eligibility handler must register before authoritative checkpoint/summary work"
@@ -108,12 +108,12 @@ test("pressure invokes compaction only after preflight and exact live eligibilit
   assert.match(exactGate, /turnPrefixMessages/);
   assert.match(exactGate, /activeEpoch\.exactEligibility/);
   assert.match(exactGate, /native_eligibility_observed/);
-  assert.match(exactGate, /if \(externalNativeInvocation\)[\s\S]*return;/);
-  assert.match(exactGate, /return \{ cancel: true \}/);
+  assert.doesNotMatch(exactGate, /cancel: true|preparation\.settings\.reserveTokens/);
+  assert.match(handlerBody("agent_settled"), /"aborted" in event && event\.aborted\) \|\| nativeAttempted/);
   assert.match(source, /insufficient_history/);
   assert.match(source, /insufficient_reclaim/);
   assert.match(source, /negative_roi/);
-  assert.match(source, /reserveTokens \* \(turnPrefixMessages\.length > 0 \? 1\.3 : 0\.8\)/);
+  assert.match(source, /PROACTIVE_COMPACTION_MIN_RESERVE_TOKENS \* \(splitTurn \? 1\.3 : 0\.8\)/);
   assert.match(source, /maxSummaryTokens \+ 1_024/);
 });
 
@@ -139,7 +139,7 @@ test("attempt, primary failure, retry, rejection, and ROI outcomes are durably l
     "attempt_completed",
     "attempt_failed",
     "preflight_rejected",
-    "eligibility_rejected",
+    "native_attempt_failed",
     "retry_scheduled",
     "retry_suppressed",
   ]) {

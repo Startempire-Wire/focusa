@@ -14,17 +14,21 @@ for needle in \
   'missing_continuity_id' \
   'canonical Workpoint/Trajectory selection requires verified project_root + continuity_id' \
   'Do not treat Context Cognition as canonical without exact scope' \
-  'active_workpoint_for_scope' \
-  'record.continuity_id.as_deref() == continuity_id.as_deref()' \
+  'active_workpoint_for_context' \
+  'super::trajectory::active_persisted_trajectory(' \
+  'view(State(state), axum::extract::Query(query)).await?' \
   'active trajectory omitted: scope mismatch or missing continuity_id' \
   'continuity_query' \
   'continuity_arg'; do
   rg -n -F "$needle" "$ROUTE" >/dev/null || fail "Context Cognition route missing exact-scope guard: $needle"
 done
+if awk '/^#\[cfg\(test\)\]/{exit} {print}' "$ROUTE" | rg -n 'active_(trajectory|workpoint)_id'; then fail 'Global cursors cannot select context'; fi
 pass "Context Cognition route exact-matches project_root + continuity_id before Workpoint/Trajectory selection"
 
+GUIDE="$ROOT_DIR/docs/agent/02-focusa-cohesive-project-flow.md"
+rg -Fq 'docs/agent/02-focusa-cohesive-project-flow.md' "$DOC" || fail 'Tool reference must link the shared authority guide'
 for term in 'advisory context' 'not continuation authority' 'AUTHORITY_MODEL.md'; do
-  rg -n "$term" "$DOC" >/dev/null || fail "Context Cognition doc missing advisory/authority boundary: $term"
+  rg -Fq "$term" "$GUIDE" || fail "Context Cognition guide missing advisory/authority boundary: $term"
 done
 pass "Context Cognition doc declares advisory authority boundary"
 

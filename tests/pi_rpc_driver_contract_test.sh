@@ -78,6 +78,15 @@ if echo "$FENCING_TOKEN" | grep -Eq '^[1-9][0-9]*$'; then
 elif ! echo "$ENABLE_RESP" | jq -e '.ok == true and .writer_id == "spec79-pi-driver"' >/dev/null 2>&1; then
   log_fail "Pi RPC work-loop writer enable rejected: $ENABLE_RESP"
 fi
+# The original status/checkpoint shape is mandatory for this actual owner.
+STATUS_JSON=$(http_json "${BASE_URL}/v1/work-loop/status")
+CHECKPOINTS_JSON=$(http_json "${BASE_URL}/v1/work-loop/checkpoints")
+if jq -e 'has("status") and has("run") and has("pause_flags")' <<<"$STATUS_JSON" >/dev/null &&
+   jq -e 'has("last_checkpoint_id") and has("resume_payload") and has("restored_context_summary")' <<<"$CHECKPOINTS_JSON" >/dev/null; then
+  log_pass "Bound writer receives scoped status and checkpoint contracts"
+else
+  log_fail "Bound writer missing scoped status or checkpoint keys"
+fi
 START_PAYLOAD=$(jq -n \
   --arg cwd "${ROOT_DIR}" \
   --arg idempotency_key "spec79-pi-driver-work-loop-pi-driver-test" \

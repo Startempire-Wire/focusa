@@ -9,6 +9,11 @@ pub(crate) struct RouteEntitlementRequirement {
 
 pub(crate) static ROUTE_ENTITLEMENT_REQUIREMENTS: &[RouteEntitlementRequirement] = &[
     RouteEntitlementRequirement {
+        template: "/api/screenshot/settings",
+        feature: "focusa.core.workpoint",
+        limit_bucket: None,
+    },
+    RouteEntitlementRequirement {
         template: "/connect",
         feature: "focusa.team.multi_operator",
         limit_bucket: Some("team_operators"),
@@ -1799,6 +1804,11 @@ pub(crate) static ROUTE_ENTITLEMENT_REQUIREMENTS: &[RouteEntitlementRequirement]
         limit_bucket: Some("missions"),
     },
     RouteEntitlementRequirement {
+        template: "/v1/project/north-star-gate",
+        feature: "focusa.core.mission",
+        limit_bucket: None,
+    },
+    RouteEntitlementRequirement {
         template: "/v1/project/remove",
         feature: "focusa.core.mission",
         limit_bucket: Some("missions"),
@@ -1827,11 +1837,6 @@ pub(crate) static ROUTE_ENTITLEMENT_REQUIREMENTS: &[RouteEntitlementRequirement]
         template: "/v1/project/templates",
         feature: "focusa.core.mission",
         limit_bucket: Some("missions"),
-    },
-    RouteEntitlementRequirement {
-        template: "/v1/project/north-star-gate",
-        feature: "focusa.core.mission",
-        limit_bucket: None,
     },
     RouteEntitlementRequirement {
         template: "/v1/project/trajectory-guard",
@@ -1932,6 +1937,11 @@ pub(crate) static ROUTE_ENTITLEMENT_REQUIREMENTS: &[RouteEntitlementRequirement]
         template: "/v1/remote-workspaces/bindings/revoke",
         feature: "focusa.core.workpoint",
         limit_bucket: Some("workpoints"),
+    },
+    RouteEntitlementRequirement {
+        template: "/v1/remote-workspaces/bindings/verify",
+        feature: "focusa.core.mission",
+        limit_bucket: Some("missions"),
     },
     RouteEntitlementRequirement {
         template: "/v1/resource/mode",
@@ -2652,6 +2662,11 @@ pub(crate) static ROUTE_ENTITLEMENT_REQUIREMENTS: &[RouteEntitlementRequirement]
         template: "/v1/turn/start",
         feature: "focusa.core.workpoint",
         limit_bucket: Some("workpoints"),
+    },
+    RouteEntitlementRequirement {
+        template: "/v1/turns/recent",
+        feature: "focusa.core.workpoint",
+        limit_bucket: None,
     },
     RouteEntitlementRequirement {
         template: "/v1/update/admin",

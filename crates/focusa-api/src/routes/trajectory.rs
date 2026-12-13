@@ -158,6 +158,83 @@ fn scoped_query_from_identity(
     )
 }
 
+// HTTP selectors, the explicit request and its nested provenance must agree.
+// A stored trajectory's historical session is NOT a selector on this request.
+pub(super) fn check_request_scope(
+    scope: &ScopeContext,
+    project_root: Option<&str>,
+    continuity_id: Option<&str>,
+    session_id: Option<&str>,
+    identity: Option<&FocusaSessionIdentity>,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let project = identity.and_then(|i| i.project_identity.as_ref());
+    let roots = [
+        scope.project_root.as_deref(),
+        project_root,
+        identity.map(|i| i.project_root.as_str()),
+        identity.and_then(|i| i.canonical_parent_root.as_deref()),
+        project.map(|p| p.project_root.as_str()),
+        project.and_then(|p| p.canonical_parent_root.as_deref()),
+    ]
+    .map(|v| v.map(normalized_project_root));
+    let streams = [
+        scope.continuity_id.as_deref(),
+        continuity_id,
+        identity.and_then(|i| i.continuity_id.as_deref()),
+    ];
+    let native_session = session_identity_session_id(identity);
+    let sessions = [
+        scope.session_id.as_deref(),
+        session_id,
+        native_session.as_deref(),
+    ];
+    for (field, values) in [
+        ("project_root", roots.as_slice()),
+        ("continuity_id", streams.as_slice()),
+        ("session_id", sessions.as_slice()),
+    ] {
+        let mut claims = values
+            .iter()
+            .flatten()
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty());
+        if let Some(first) = claims.next()
+            && claims.any(|v| v != first)
+        {
+            return Err(trajectory_failure(
+                StatusCode::CONFLICT,
+                "trajectory_scope_conflict",
+                "scope_mismatch",
+                format!("Conflicting {field} on this trajectory request"),
+                "Verify the calling session and retry with matching scope.",
+                "A request selector cannot override the calling Workstream.",
+                vec!["focusa_project_verify"],
+            ));
+        }
+    }
+    Ok(())
+}
+
+// Historical reads may inherit a transport Workstream, never a project-wide wildcard.
+fn history_continuity(
+    scope: &ScopeContext,
+    requested: Option<&str>,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    clean(requested)
+        .or_else(|| clean(scope.continuity_id.as_deref()))
+        .ok_or_else(|| {
+            trajectory_failure(
+                StatusCode::BAD_REQUEST,
+                "SCOPE_REQUIRED",
+                "validation_rejected",
+                "History requires an exact Workstream.",
+                "Supply continuity_id for the verified project.",
+                "A project root alone does not select a Workstream.",
+                vec!["focusa_project_verify"],
+            )
+        })
+}
+
 fn trajectory_explicit_project_path_from_ask(ask: &str) -> Option<String> {
     ask.split_whitespace()
         .map(|token| {
@@ -222,39 +299,12 @@ fn bounded(value: &str, max: usize) -> String {
     out
 }
 
-fn active_frame(state: &FocusaState) -> Option<&FrameRecord> {
-    state
-        .focus_stack
-        .active_id
-        .and_then(|id| state.focus_stack.frames.iter().find(|frame| frame.id == id))
-}
-
 fn scoped_active_frame<'a>(
     state: &'a FocusaState,
     project_root: Option<&str>,
     continuity_id: Option<&str>,
 ) -> Option<&'a FrameRecord> {
-    let frame = active_frame(state)?;
-    if project_root.is_some() || continuity_id.is_some() {
-        let project_matches = project_root
-            .map(|expected| clean(frame.project_root.as_deref()).as_deref() == Some(expected))
-            .unwrap_or(true);
-        let continuity_matches = continuity_id
-            .map(|expected| clean(frame.continuity_id.as_deref()).as_deref() == Some(expected))
-            .unwrap_or(true);
-        return (project_matches && continuity_matches).then_some(frame);
-    }
-    Some(frame)
-}
-
-fn active_workpoint(state: &FocusaState) -> Option<&WorkpointRecord> {
-    state.workpoint.active_workpoint_id.and_then(|id| {
-        state
-            .workpoint
-            .records
-            .iter()
-            .find(|record| record.workpoint_id == id)
-    })
+    super::compaction::scoped_compaction_frame(state, project_root, continuity_id, None)
 }
 
 fn scoped_active_workpoint<'a>(
@@ -262,24 +312,13 @@ fn scoped_active_workpoint<'a>(
     project_root: Option<&str>,
     continuity_id: Option<&str>,
 ) -> Option<&'a WorkpointRecord> {
-    let scope_requested = project_root.is_some() || continuity_id.is_some();
-    if scope_requested {
-        return state.workpoint.records.iter().rev().find(|record| {
-            record.status == WorkpointStatus::Active
-                && record.canonical
-                && project_root
-                    .map(|expected| {
-                        clean(record.project_root.as_deref()).as_deref() == Some(expected)
-                    })
-                    .unwrap_or(true)
-                && continuity_id
-                    .map(|expected| {
-                        clean(record.continuity_id.as_deref()).as_deref() == Some(expected)
-                    })
-                    .unwrap_or(true)
-        });
-    }
-    active_workpoint(state)
+    let (root, stream) = (project_root?, continuity_id?);
+    state.workpoint.records.iter().rev().find(|record| {
+        record.status == WorkpointStatus::Active
+            && record.canonical
+            && record.project_root.as_deref().map(str::trim) == Some(root)
+            && record.continuity_id.as_deref().map(str::trim) == Some(stream)
+    })
 }
 
 fn first_nonempty(candidates: &[Option<&str>]) -> Option<String> {
@@ -406,6 +445,15 @@ fn record_has_verified_project_anchor(
         return false;
     }
 
+    if let Some(identity) = &record.session_identity
+        && ((!identity.project_root.trim().is_empty()
+            && normalized_project_root(&identity.project_root) != expected)
+            || clean(identity.continuity_id.as_deref())
+                .is_some_and(|stream| record.continuity_id.as_deref() != Some(stream.as_str())))
+    {
+        return false;
+    }
+
     // Rolling session identity is corroborating provenance only. It never grants
     // stable authority, but an explicit conflicting ProjectIdentity vetoes use.
     if let Some(project_identity) = record
@@ -435,7 +483,7 @@ fn trajectory_record_matches_scope(
         && record.canonical
 }
 
-fn active_persisted_trajectory<'a>(
+pub(super) fn active_persisted_trajectory<'a>(
     state: &'a FocusaState,
     project_root: Option<&str>,
     continuity_id: Option<&str>,
@@ -463,14 +511,10 @@ fn latest_valid_historical_trajectory<'a>(
     project_root: Option<&str>,
     continuity_id: Option<&str>,
 ) -> Option<&'a TrajectoryProjectionRecord> {
-    let project_root = project_root
-        .map(str::trim)
-        .filter(|root| !root.is_empty())?;
+    let root = clean(project_root)?;
+    let stream = clean(continuity_id)?;
     records.iter().rev().find(|record| {
-        record.project_root.as_deref() == Some(project_root)
-            && continuity_id
-                .map(|id| record.continuity_id.as_deref() == Some(id))
-                .unwrap_or(true)
+        trajectory_record_matches_scope(record, &root, &stream)
             && !record.long_term_goal.trim().is_empty()
             && !is_generic_bootstrap_hlt(record.long_term_goal.as_str())
     })
@@ -485,18 +529,16 @@ fn scoped_trajectory_history(
     let Some(project_root) = project_root.map(str::trim).filter(|root| !root.is_empty()) else {
         return Vec::new();
     };
+    let Some(stream) = clean(continuity_id) else {
+        return Vec::new();
+    };
     if project_root == "unbound" {
         return Vec::new();
     }
     records
         .iter()
         .rev()
-        .filter(|record| record.project_root.as_deref() == Some(project_root))
-        .filter(|record| {
-            continuity_id
-                .map(|id| id == record.continuity_id.as_deref().unwrap_or(""))
-                .unwrap_or(true)
-        })
+        .filter(|record| trajectory_record_matches_scope(record, project_root, &stream))
         .take(limit)
         .map(|record| {
             json!({
@@ -2458,23 +2500,25 @@ fn resume_payload(state: &FocusaState, body: &TrajectoryResumeRequest) -> Value 
         .unwrap_or_default();
 
     // Spec 125 §9.3: if trajectory is generic or missing, check for previous-valid fallback.
-    let fallback_source = if generic_bootstrap || hlt_status.as_str() == Some("missing_required") {
-        // Look in trajectory history for a previous valid HLT.
-        let history = &state.trajectory;
-        history
-            .records
-            .iter()
-            .rev()
-            .find(|r| {
-                !r.long_term_goal.trim().is_empty() && !is_generic_bootstrap_hlt(&r.long_term_goal)
+    let fallback_source = if (generic_bootstrap || hlt_status.as_str() == Some("missing_required"))
+        && view
+            .pointer("/project_identity/quorum_status")
+            .and_then(Value::as_str)
+            == Some("verified")
+    {
+        // Resume may explain an earlier goal, never adopt a different Workstream.
+        latest_valid_historical_trajectory(
+            &state.trajectory.records,
+            query.project_root.as_deref(),
+            query.continuity_id.as_deref(),
+        )
+        .map(|r| {
+            json!({
+                "hlt": r.long_term_goal,
+                "source": "previous_valid_fallback",
+                "continuity_id": r.continuity_id,
             })
-            .map(|r| {
-                json!({
-                    "hlt": r.long_term_goal,
-                    "source": "previous_valid_fallback",
-                    "continuity_id": r.continuity_id,
-                })
-            })
+        })
     } else {
         None
     };
@@ -2562,10 +2606,20 @@ fn attach_trajectory_tool_result(
 }
 
 async fn view(
+    scope: ScopeContext,
     Query(mut query): Query<TrajectoryViewQuery>,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Json<Value> {
+    if let Err((_, rejection)) = check_request_scope(
+        &scope,
+        query.project_root.as_deref(),
+        query.continuity_id.as_deref(),
+        query.session_id.as_deref(),
+        None,
+    ) {
+        return rejection;
+    }
     match resolve_read_scope(
         &state,
         &headers,
@@ -2630,11 +2684,18 @@ async fn view(
 }
 
 async fn define_goal(
-    _scope: ScopeContext,
+    scope: ScopeContext,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<TrajectoryDefineGoalRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    check_request_scope(
+        &scope,
+        body.project_root.as_deref(),
+        body.continuity_id.as_deref(),
+        body.session_id.as_deref(),
+        body.session_identity.as_ref(),
+    )?;
     // MVP-launch safety: require explicit project_root + continuity_id. Without
     // these, the trajectory lands in the global "unbound" bucket and pollutes
     // downstream scope (workpoint, project_card, ontology). This was a real
@@ -2773,31 +2834,22 @@ async fn define_goal(
         .or_else(|| session_identity_session_id(body.session_identity.as_ref()));
     let new_hlt_from_body = body.long_term_goal.clone();
     // §99: auto-derive evidence_refs from session state when body lacks explicit refs
-    let focus_state_evidence: Vec<String> = focusa
-        .focus_stack
-        .frames
-        .iter()
-        .find(|f| {
-            focusa
-                .focus_stack
-                .active_id
-                .map(|aid| aid == f.id)
-                .unwrap_or(false)
-        })
-        .map(|f| {
-            f.focus_state
-                .artifacts
-                .iter()
-                .filter_map(|a| {
-                    a.handle_ref
-                        .as_ref()
-                        .map(|h| format!("[HANDLE:{:?}:{}]", h.kind, h.id))
-                })
-                .chain(f.focus_state.decisions.iter().cloned())
-                .take(5)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let focus_state_evidence: Vec<String> =
+        scoped_active_frame(&focusa, Some(project_root), Some(continuity_id))
+            .map(|f| {
+                f.focus_state
+                    .artifacts
+                    .iter()
+                    .filter_map(|a| {
+                        a.handle_ref
+                            .as_ref()
+                            .map(|h| format!("[HANDLE:{:?}:{}]", h.kind, h.id))
+                    })
+                    .chain(f.focus_state.decisions.iter().cloned())
+                    .take(5)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
     let evidence_refs = body.supersession_evidence_refs.clone().unwrap_or_else(|| {
         if focus_state_evidence.is_empty() {
             Vec::new()
@@ -2919,10 +2971,17 @@ async fn define_goal(
 }
 
 async fn assess(
-    _scope: ScopeContext,
+    scope: ScopeContext,
     State(state): State<Arc<AppState>>,
     Json(body): Json<TrajectoryAssessRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    check_request_scope(
+        &scope,
+        body.project_root.as_deref(),
+        body.continuity_id.as_deref(),
+        body.session_id.as_deref(),
+        body.session_identity.as_ref(),
+    )?;
     // QN Addendum (2026-06-08): Reject agent runtime paths as project scope
     let project_root = body.project_root.as_deref().unwrap_or("");
     if !project_root.is_empty() {
@@ -2984,10 +3043,19 @@ async fn assess(
 }
 
 async fn propose_workpoint(
-    _scope: ScopeContext,
+    scope: ScopeContext,
     State(state): State<Arc<AppState>>,
     Json(body): Json<TrajectoryProposeWorkpointRequest>,
 ) -> Json<Value> {
+    if let Err((_, rejection)) = check_request_scope(
+        &scope,
+        body.project_root.as_deref(),
+        body.continuity_id.as_deref(),
+        body.session_id.as_deref(),
+        body.session_identity.as_ref(),
+    ) {
+        return rejection;
+    }
     let focusa = state.focusa.read().await;
     Json(attach_trajectory_tool_result(
         propose_workpoint_payload(&focusa, &body),
@@ -2997,10 +3065,35 @@ async fn propose_workpoint(
 }
 
 async fn checkpoint(
-    _scope: ScopeContext,
+    scope: ScopeContext,
     State(state): State<Arc<AppState>>,
     Json(body): Json<TrajectoryCheckpointRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    check_request_scope(
+        &scope,
+        body.project_root.as_deref(),
+        body.continuity_id.as_deref(),
+        body.session_id.as_deref(),
+        body.session_identity.as_ref(),
+    )?;
+    let query = scoped_query_from_identity(
+        body.project_root.as_deref(),
+        body.session_id.as_deref(),
+        body.continuity_id.as_deref(),
+        None,
+        body.session_identity.as_ref(),
+    );
+    if query.project_root.is_none() || query.continuity_id.is_none() {
+        return Err(trajectory_failure(
+            StatusCode::BAD_REQUEST,
+            "SCOPE_REQUIRED",
+            "validation_rejected",
+            "A trajectory checkpoint requires project_root and continuity_id.",
+            "Verify the calling Workstream.",
+            "Unscoped checkpoints are not persisted.",
+            vec!["focusa_project_verify"],
+        ));
+    }
     let focusa = state.focusa.read().await;
     let mut payload = checkpoint_payload(&focusa, &body);
     let trajectory_id = payload
@@ -3039,10 +3132,19 @@ async fn checkpoint(
 }
 
 async fn resume(
-    _scope: ScopeContext,
+    scope: ScopeContext,
     State(state): State<Arc<AppState>>,
     Json(body): Json<TrajectoryResumeRequest>,
 ) -> Json<Value> {
+    if let Err((_, rejection)) = check_request_scope(
+        &scope,
+        body.project_root.as_deref(),
+        body.continuity_id.as_deref(),
+        body.session_id.as_deref(),
+        body.session_identity.as_ref(),
+    ) {
+        return rejection;
+    }
     let focusa = state.focusa.read().await;
     Json(attach_trajectory_tool_result(
         resume_payload(&focusa, &body),
@@ -3119,10 +3221,18 @@ fn reconstruct_trajectory_events(events: &[TrajectoryLadderEvent]) -> Value {
 }
 
 async fn trajectory_history(
-    _scope: ScopeContext,
+    scope: ScopeContext,
     State(state): State<Arc<AppState>>,
     Query(query): Query<TrajectoryHistoryRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    check_request_scope(
+        &scope,
+        query.project_root.as_deref(),
+        query.continuity_id.as_deref(),
+        None,
+        None,
+    )?;
+    let continuity_id = history_continuity(&scope, query.continuity_id.as_deref())?;
     let project_root = query
         .project_root
         .as_deref()
@@ -3154,7 +3264,7 @@ async fn trajectory_history(
     let requested_limit = query.limit.unwrap_or(50).clamp(1, 500);
     let mut events = state
         .persistence
-        .read_trajectory_ladder_events(project_root, query.continuity_id.as_deref(), 500)
+        .read_trajectory_ladder_events(project_root, Some(&continuity_id), 500)
         .map_err(|error| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -3166,46 +3276,13 @@ async fn trajectory_history(
                 })),
             )
         })?;
-    let mut fallback = Value::Null;
-    if query.continuity_id.is_some()
-        && !events
-            .iter()
-            .any(|event| event.level == TrajectoryLadderLevel::Hlt)
-    {
-        let project_events = state
-            .persistence
-            .read_trajectory_ladder_events(project_root, None, 500)
-            .unwrap_or_default();
-        let candidate = project_events.into_iter().rev().find(|event| {
-            event.level == TrajectoryLadderLevel::Hlt
-                && event
-                    .new_value
-                    .as_str()
-                    .is_some_and(|value| !is_generic_bootstrap_hlt(value))
-        });
-        if let Some(candidate) = candidate {
-            fallback = json!({
-                "selected_event_id": candidate.event_id,
-                "selected_hlt_version": candidate.hlt_version,
-                "valid": true,
-                "reason": "latest_valid_project_hlt_lineage",
-                "lower_level_cross_continuity": false,
-                "tie_break": "lamport_timestamp_event_id",
-            });
-            events.push(candidate);
-            events.sort_by(|left, right| {
-                left.lamport_ts
-                    .cmp(&right.lamport_ts)
-                    .then_with(|| left.timestamp.cmp(&right.timestamp))
-                    .then_with(|| left.event_id.cmp(&right.event_id))
-            });
-        }
-    }
     events.retain(|event| {
-        query
-            .trajectory_id
-            .as_deref()
-            .is_none_or(|value| event.trajectory_id == value)
+        event.project_root == project_root
+            && event.continuity_id.as_deref() == Some(continuity_id.as_str())
+            && query
+                .trajectory_id
+                .as_deref()
+                .is_none_or(|value| event.trajectory_id == value)
             && query
                 .hlt_version
                 .is_none_or(|value| event.hlt_version == value)
@@ -3238,11 +3315,11 @@ async fn trajectory_history(
         "canonical": true,
         "schema_version": TrajectoryLadderEvent::SCHEMA_VERSION,
         "project_root": project_root,
-        "continuity_id": query.continuity_id,
+        "continuity_id": continuity_id,
         "count": page.len(),
         "events": page,
         "reconstruction": reconstruction,
-        "fallback": fallback,
+        "fallback": null,
         "conflict_status": if conflicted { "CONFLICTED" } else { "CLEAR" },
         "next_cursor": next_cursor,
         "ledger_ref": state.persistence.trajectory_ledger_path_for_project(project_root),
@@ -3286,15 +3363,21 @@ async fn hlt_history(
             "entries": Vec::<Value>::new(),
         }));
     }
-    let project_root = project_root.unwrap();
+    let project_root = project_root.unwrap().trim();
     let limit = query.limit.unwrap_or(50).min(500);
-    let continuity_id = query.continuity_id.as_ref().and_then(|r| {
-        if r.trim().is_empty() {
-            None
-        } else {
-            Some(r.as_str())
-        }
-    });
+    if let Err((_, rejection)) = check_request_scope(
+        &scope,
+        Some(project_root),
+        query.continuity_id.as_deref(),
+        None,
+        None,
+    ) {
+        return rejection;
+    }
+    let continuity_id = match history_continuity(&scope, query.continuity_id.as_deref()) {
+        Ok(value) => value,
+        Err((_, rejection)) => return rejection,
+    };
     // An unresolved current session must never broaden into all sessions.
     let session_filter = query
         .session_id
@@ -3317,32 +3400,32 @@ async fn hlt_history(
     let include_generic = query.include_generic.unwrap_or(false);
     let include_cross_session = query.include_cross_session_fallbacks.unwrap_or(false);
     // Read once so every latest/fallback view uses the same ledger snapshot.
-    let project_entries =
-        match state
-            .persistence
-            .read_hlt_ledger_entries(project_root, None, usize::MAX)
-        {
-            Ok(entries) => entries,
-            Err(_) => {
-                return Json(json!({
-                    "status": "blocked",
-                    "failure_class": "hlt_history_unavailable",
-                    "message": "HLT history could not be read or decoded; no goal was changed",
-                    "project_root": project_root,
-                    "continuity_id": continuity_id,
-                }));
-            }
-        };
+    let project_entries = match state.persistence.read_hlt_ledger_entries(
+        project_root,
+        Some(&continuity_id),
+        usize::MAX,
+    ) {
+        Ok(entries) => entries,
+        Err(_) => {
+            return Json(json!({
+                "status": "blocked",
+                "failure_class": "hlt_history_unavailable",
+                "message": "HLT history could not be read or decoded; no goal was changed",
+                "project_root": project_root,
+                "continuity_id": continuity_id,
+            }));
+        }
+    };
     let filtered: Vec<_> = project_entries
         .iter()
         .rev()
-        .filter(|entry| continuity_id.is_none_or(|cid| entry.continuity_id.as_deref() == Some(cid)))
-        .take(limit)
+        .filter(|entry| entry.project_root == project_root)
         .filter(|e| {
             session_filter
                 .map(|sid| e.session_id.as_deref() == Some(sid))
                 .unwrap_or(true)
         })
+        .take(limit)
         .collect();
     let mut generic_skipped = 0usize;
     let mut warnings = Vec::new();
@@ -3379,17 +3462,16 @@ async fn hlt_history(
             .unwrap_or(false)
             && !is_generic_bootstrap_hlt(e.new_hlt.as_str())
     });
-    let latest_valid_for_continuity = project_entries
-        .iter()
-        .rev()
-        .filter(|entry| continuity_id.is_none_or(|cid| entry.continuity_id.as_deref() == Some(cid)))
-        .take(limit)
-        .find(|e| !is_generic_bootstrap_hlt(e.new_hlt.as_str()));
-    let latest_valid_for_project = project_entries
-        .iter()
-        .rev()
-        .take(limit)
-        .find(|e| !is_generic_bootstrap_hlt(e.new_hlt.as_str()));
+    let latest_valid_for_continuity = if session_filter.is_some() && !include_cross_session {
+        latest_valid_for_session.copied()
+    } else {
+        project_entries
+            .iter()
+            .rev()
+            .filter(|entry| entry.project_root == project_root)
+            .take(limit)
+            .find(|e| !is_generic_bootstrap_hlt(e.new_hlt.as_str()))
+    };
     // Spec 125 §7.3: fallback candidates.
     let mut fallback_candidates = Vec::new();
     if let Some(e) = latest_valid_for_session {
@@ -3417,19 +3499,6 @@ async fn hlt_history(
             }));
         }
     }
-    if let Some(e) = latest_valid_for_project {
-        let same_as_continuity = latest_valid_for_continuity
-            .map(|c| c.event_id == e.event_id)
-            .unwrap_or(false);
-        if !same_as_continuity {
-            fallback_candidates.push(json!({
-                "kind": "cross_continuity",
-                "hlt": e.new_hlt,
-                "session_id": e.session_id,
-                "continuity_id": e.continuity_id,
-            }));
-        }
-    }
     if generic_skipped > 0 {
         warnings.push(format!("{generic_skipped} generic HLT entries skipped"));
     }
@@ -3445,7 +3514,7 @@ async fn hlt_history(
         "fallback_candidates": fallback_candidates,
         "latest_valid_for_session": latest_valid_for_session.map(|e| e.new_hlt.clone()),
         "latest_valid_for_continuity": latest_valid_for_continuity.map(|e| e.new_hlt.clone()),
-        "latest_valid_for_project": latest_valid_for_project.map(|e| e.new_hlt.clone()),
+        "latest_valid_for_project": null,
         "generic_skipped": generic_skipped,
         "warnings": warnings,
         "ledger_file": ledger_path.to_string_lossy(),
@@ -3474,6 +3543,143 @@ mod tests {
         WorkpointCheckpointReason, WorkpointConfidence, WorkpointRecord, WorkpointStatus,
     };
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn trajectory_http_scope_conflicts_never_read_or_persist_another_stream() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+        let (state, persistence) = crate::routes::turn::tests::setup_state(None).await;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_str().unwrap();
+        setup_test_project_fixture(root);
+        {
+            let mut store = state.focusa.write().await;
+            add_defined_trajectory(&mut store, root, "a");
+            add_defined_trajectory(&mut store, root, "b");
+            store.trajectory.records.last_mut().unwrap().long_term_goal = "private-b".into();
+        }
+        for (clock, stream, session, goal) in [
+            (1, "a", "old", "original-goal"),
+            (2, "a", "now", "updated-goal"),
+            (3, "b", "now", "private-b"),
+        ] {
+            let mut entry = HltLedgerEntry::new(root.into(), goal.into(), "operator", clock);
+            entry.continuity_id = Some(stream.into());
+            entry.session_id = Some(session.into());
+            persistence.append_hlt_ledger_entry(&entry).unwrap();
+        }
+        let app = router().with_state(state.clone());
+        let request = |path: String, stream: Option<&str>, body: Option<Value>| {
+            let app = app.clone();
+            let mut builder = Request::builder()
+                .uri(path)
+                .header("x-scope-project-root", root)
+                .header("x-scope-session-id", "now");
+            if let Some(stream) = stream {
+                builder = builder.header("x-scope-continuity-id", stream);
+            }
+            let req = if let Some(body) = body {
+                builder
+                    .method("POST")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap()
+            } else {
+                builder.body(Body::empty()).unwrap()
+            };
+            async move {
+                let response = app.oneshot(req).await.unwrap();
+                let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                    .await
+                    .unwrap();
+                let payload: Value = serde_json::from_slice(&bytes).unwrap();
+                assert!(!payload.to_string().contains("private-b"));
+                payload
+            }
+        };
+        let rejected = |reply: Value| {
+            assert_eq!(reply["failure_class"], "scope_mismatch");
+            assert_eq!(reply["canonical"], false);
+            assert_eq!(
+                reply["details"]["tool_result_v1"]["side_effects"],
+                json!([])
+            );
+        };
+        let before = serde_json::to_value(&state.focusa.read().await.trajectory).unwrap();
+        for action in [
+            "resume",
+            "assess",
+            "define-goal",
+            "propose-workpoint",
+            "checkpoint",
+        ] {
+            let path = format!("/v1/trajectory/{action}");
+            for (project, stream, session) in [
+                (root, "b", "now"),
+                ("/unrelated", "a", "now"),
+                (root, "a", "other"),
+            ] {
+                let body = json!({"project_root":project, "continuity_id":stream, "session_id":session,
+                    "long_term_goal":"private-b", "desired_end_state":"private-b", "observed_state":"private-b", "summary":"private-b"});
+                rejected(request(path.clone(), Some("a"), Some(body)).await);
+            }
+        }
+        let identity = FocusaSessionIdentity {
+            project_root: root.into(),
+            continuity_id: Some("b".into()),
+            ..Default::default()
+        };
+        rejected(
+            request(
+                "/v1/trajectory/resume".into(),
+                Some("a"),
+                Some(json!({"project_root":root,"continuity_id":"a","session_identity":identity})),
+            )
+            .await,
+        );
+        assert_eq!(
+            before,
+            serde_json::to_value(&state.focusa.read().await.trajectory).unwrap()
+        );
+        let local = request(
+            "/v1/trajectory/resume".into(),
+            Some("a"),
+            Some(json!({"project_root":root,"continuity_id":"a","session_id":"now"})),
+        )
+        .await;
+        assert!(local.to_string().contains("Ship the project north star"));
+        for route in [
+            "trajectory/view",
+            "trajectory/history",
+            "trajectory/query",
+            "hlt/history",
+        ] {
+            let path = format!("/v1/{route}?project_root={root}");
+            rejected(request(format!("{path}&continuity_id=b"), Some("a"), None).await);
+            if route == "trajectory/view" {
+                continue;
+            }
+            let absent = request(path.clone(), None, None).await;
+            assert_eq!(absent["status"], "blocked");
+            let empty = request(path.clone(), Some("empty"), None).await;
+            assert_eq!(empty["count"], 0);
+            assert!(!empty.to_string().contains("updated-goal"));
+            let own = request(path, Some("a"), None).await;
+            assert_eq!(own["continuity_id"], "a");
+            assert!(own.to_string().contains("updated-goal"));
+        }
+        let path = format!("/v1/hlt/history?project_root={root}&session_id=old&limit=1");
+        let older = request(path.clone(), Some("a"), None).await;
+        assert_eq!(older["entries"][0]["new_hlt"], "original-goal");
+        assert!(!older.to_string().contains("updated-goal"));
+        let explicit = request(
+            format!("{path}&include_cross_session_fallbacks=true"),
+            Some("a"),
+            None,
+        )
+        .await;
+        assert_eq!(explicit["latest_valid_for_continuity"], "updated-goal");
+    }
 
     #[tokio::test]
     async fn hlt_history_preserves_latest_scope_and_reports_unreadable_ledger() {
@@ -3556,7 +3762,7 @@ mod tests {
         assert_eq!(scoped["entries"][0]["lamport_ts"], 1);
         assert_eq!(
             scoped["latest_valid_for_continuity"],
-            latest["latest_valid_for_continuity"]
+            scoped["latest_valid_for_session"]
         );
         let ledger = persistence.hlt_ledger_path_for_project(root);
         std::fs::OpenOptions::new()
@@ -3639,6 +3845,112 @@ mod tests {
                 .map(|record| record.trajectory_id.as_str()),
             Some("trajectory:test")
         );
+    }
+
+    #[test]
+    fn resume_history_is_exact_even_when_the_current_goal_is_generic_or_missing() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_str().unwrap();
+        setup_test_project_fixture(root);
+        std::fs::create_dir(directory.path().join(".beads")).unwrap();
+        let mut state = FocusaState::default();
+        let request = || TrajectoryResumeRequest {
+            project_root: Some(root.into()),
+            continuity_id: Some("focusa-cont".into()),
+            session_id: Some("new-session".into()),
+            ..Default::default()
+        };
+        let mut previous = scope_anchored_trajectory(root, root);
+        previous.long_term_goal = "Preserve the matching history".into();
+        state.trajectory.records.push(previous.clone());
+        for invalid in [
+            "stream",
+            "project",
+            "anchor",
+            "nested",
+            "unverified",
+            "canonical",
+            "provenance",
+        ] {
+            let mut record = previous.clone();
+            record.long_term_goal = format!("private-{invalid}");
+            match invalid {
+                "stream" => record.continuity_id = Some("other".into()),
+                "project" => record.project_root = Some("/tmp/other".into()),
+                "anchor" => record.scope_ref = None,
+                "nested" => {
+                    record.session_identity.as_mut().unwrap().continuity_id = Some("other".into())
+                }
+                "unverified" => {
+                    record
+                        .session_identity
+                        .as_mut()
+                        .unwrap()
+                        .project_identity
+                        .as_mut()
+                        .unwrap()
+                        .status = None
+                }
+                "canonical" => record.canonical = false,
+                _ => {
+                    record
+                        .session_identity
+                        .as_mut()
+                        .unwrap()
+                        .project_identity
+                        .as_mut()
+                        .unwrap()
+                        .project_root = "/tmp/other".into()
+                }
+            }
+            state.trajectory.records.push(record);
+        }
+        add_active_frame(&mut state, root, "focusa-cont", "own-frame");
+        add_active_frame(&mut state, root, "other", "private-frame");
+        assert_eq!(
+            scoped_active_frame(&state, Some(root), Some("focusa-cont"))
+                .unwrap()
+                .title,
+            "own-frame"
+        );
+        for goal in [
+            "Maintain and improve Focusa within verified project scope",
+            "",
+        ] {
+            let mut current = previous.clone();
+            current.long_term_goal = goal.into();
+            current.trajectory_id = "current".into();
+            state.trajectory.records.push(current);
+            let response = resume_payload(&state, &request());
+            assert_eq!(
+                response["resume_packet"]["project_identity"]["quorum_status"],
+                "verified"
+            );
+            assert_eq!(response["fallback_source"]["hlt"], previous.long_term_goal);
+            assert_eq!(response["action_authority_from_trajectory"], false);
+            assert!(!response.to_string().contains("private-"));
+            state.trajectory.records.pop();
+        }
+        for partial in [
+            TrajectoryResumeRequest {
+                continuity_id: None,
+                ..request()
+            },
+            TrajectoryResumeRequest {
+                project_root: None,
+                ..request()
+            },
+            Default::default(),
+        ] {
+            let response = resume_payload(&state, &partial);
+            assert!(response["fallback_source"].is_null());
+            assert!(!response.to_string().contains(&previous.long_term_goal));
+            assert!(!response.to_string().contains("private-"));
+        }
+        state.trajectory.records.remove(0);
+        let missing = resume_payload(&state, &request());
+        assert!(missing["fallback_source"].is_null());
+        assert!(!missing.to_string().contains("private-"));
     }
 
     #[test]
@@ -4006,7 +4318,7 @@ mod tests {
             &TrajectoryViewQuery {
                 project_root: Some("/tmp/focusa-test".to_string()),
                 session_id: Some("session-a".to_string()),
-                continuity_id: None,
+                continuity_id: Some("cont-a".to_string()),
                 mode: None,
                 allow_prior_project_trajectory: false,
             },
@@ -4606,6 +4918,7 @@ mod tests {
         let prior_trajectory_id = "trajectory:focusa:cont-a:lifecycle-prior".to_string();
         state.trajectory.records.push(TrajectoryProjectionRecord {
             trajectory_id: prior_trajectory_id.clone(),
+            scope_ref: scope_anchored_trajectory("/tmp/focusa-test", "/tmp/focusa-test").scope_ref,
             project_root: Some("/tmp/focusa-test".to_string()),
             continuity_id: Some("cont-a".to_string()),
             root_long_term_goal: "Build prior trajectory".to_string(),
