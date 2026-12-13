@@ -32,19 +32,21 @@ for _ in $(seq 1 40); do
   sleep 0.1
 done
 
-STATUS_JSON="$(curl -sS "${BASE_URL}/v1/work-loop/status")"
-if echo "$STATUS_JSON" | jq -e 'has("status") and has("run") and has("pause_flags")' >/dev/null 2>&1; then
-  log_pass "GET /v1/work-loop/status reachable with expected contract keys"
-else
-  log_fail "GET /v1/work-loop/status missing expected contract keys"
-fi
-
-CHECKPOINTS_JSON="$(curl -sS "${BASE_URL}/v1/work-loop/checkpoints")"
-if echo "$CHECKPOINTS_JSON" | jq -e 'has("last_checkpoint_id") and has("resume_payload") and has("restored_context_summary")' >/dev/null 2>&1; then
-  log_pass "GET /v1/work-loop/checkpoints reachable with checkpoint contract keys"
-else
-  log_fail "GET /v1/work-loop/checkpoints missing expected contract keys"
-fi
+# A checkpoint establishes no writer. The bound-owner shape is tested by
+# pi_rpc_driver_contract_test.sh while its own writer is actually active.
+for endpoint in status checkpoints; do
+  if curl -fsS "${BASE_URL}/v1/work-loop/${endpoint}" | jq -e '
+    .status == "not_attached" and .operation_scope == "work_loop_control_only" and
+    (.code == "NO_SCOPED_LOOP" or .code == "FOREIGN_EXECUTION_LOOP") and
+    .execution_partition.partition_status == "not_attached" and
+    .dispatch_readiness.ready == false and .enabled == false and .current_task == null and
+    ([has("run"), has("pause_flags"), has("last_checkpoint_id"), has("resume_payload"),
+      has("restored_context_summary")] | any | not)' >/dev/null; then
+    log_pass "GET /v1/work-loop/${endpoint} withholds unowned execution data"
+  else
+    log_fail "GET /v1/work-loop/${endpoint} did not isolate this non-writer"
+  fi
+done
 
 CLOSURE_EVIDENCE_JSON="$(curl -sS "${BASE_URL}/v1/work-loop/replay/closure-evidence")"
 if echo "$CLOSURE_EVIDENCE_JSON" | jq -e 'has("status") and has("secondary_loop_continuity_gate") and has("secondary_loop_closure_replay_evidence")' >/dev/null 2>&1; then

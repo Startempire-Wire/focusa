@@ -72,13 +72,15 @@ else
   log_fail "Pi persisted state missing sessionId for resume"
 fi
 
-if rg -n 'focusa-wbm-state" \|\| e\.customType === "focusa-state"' "$SESSION_FILE" >/dev/null 2>&1 \
-  && rg -n 'const anchor = e\.data as ' "$SESSION_FILE" >/dev/null 2>&1 \
-  && rg -n 'loadPersistedRecoveryState\(anchor\)' "$SESSION_FILE" >/dev/null 2>&1 \
-  && rg -n 'const exactRootMatch =' "$SESSION_FILE" >/dev/null 2>&1 \
-  && rg -n 'normalizeProjectRoot\(candidateProjectRoot\) === normalizeProjectRoot\(currentProjectRoot\)' "$SESSION_FILE" >/dev/null 2>&1 \
-  && rg -n '!exactRootMatch && !sameCanonicalProject' "$SESSION_FILE" >/dev/null 2>&1; then
-  log_pass "Pi native-session restore accepts exact-root or verified same-project worktree WBM state"
+if rg -qF '["focusa-state", "focusa-wbm-state"].includes(entry.customType)' "$SESSION_FILE" \
+  && rg -qF 'entry.data?.sessionId !== sessionId' "$SESSION_FILE" \
+  && rg -qF 'loadPersistedRecoveryState(entry.data)' "$SESSION_FILE" \
+  && rg -qF 'nativeRecoveryForSession(entries, eventSessionId)' "$SESSION_FILE" \
+  && rg -qF 'normalizeProjectRoot(persistedBindingRoot) === normalizeProjectRoot(currentProjectRoot)' "$SESSION_FILE" \
+  && rg -qF 'workpointMatchesCheckout(recovery.data.activeWorkpointPacket' "$SESSION_FILE" \
+  && rg -qF 'sameSessionRecovery && adoptPersistedContinuityForSession(' "$SESSION_FILE" \
+  && rg -qF '!exactRootMatch && !sameCanonicalProject' "$SESSION_FILE"; then
+  log_pass "Pi native-session restore checks both anchor types, actor, project and checkout before adoption"
 else
   log_fail "Pi native-session restore missing project-scoped resumable WBM state support"
 fi

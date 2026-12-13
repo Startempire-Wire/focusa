@@ -278,14 +278,29 @@ assert.match(turnsSource, /Do not append internal Focusa packets/);
   const js = ts.transpileModule(guard.getText(ast), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const block = vm.runInNewContext(`${js}\nprojectBrowserScopeBlock`);
-  const project = { workstream: { root_scope: { scope_kind: "project" } } };
+  const project = { workstream: { root_scope: { scope_kind: "project", scope_id: "project:fixture", root_path: "/fixture" }, continuity_id: "thread" } };
   const privateSession = { workstream: { root_scope: { scope_kind: "host" } } };
+  const point = { canonical: true, project_root: "/fixture", continuity_id: "thread", workpoint_id: "current" };
+  const block = vm.runInNewContext(`${js}\nprojectBrowserScopeBlock`, {
+    getAttachmentRuntime: () => ({}), isCurrentAdHocRequest: key => key === privateSession,
+    getScopedWorkpointPacket: () => point,
+  });
+  const exact = { project_ref: "project:fixture", continuity_id: "thread", workpoint_ref: "current" };
   for (const tool of ["uiai_search", "uiai_source_to_markdown", "uiai_browser_open", "uiai_browser_read", "uiai_browser_screenshot", "uiai_screenshot"]) {
     assert.match(block(project, tool, {}), /verified Focusa evidence scope/);
     assert.match(block(project, tool, { focusa_scope: { unrelated: true } }), /cannot turn project work/);
-    assert.equal(block(project, tool, { focusa_scope: { project_ref: "project:fixture" } }), undefined);
+    assert.equal(block(project, tool, { focusa_scope: exact }), undefined);
+    assert.equal(block(project, tool, { focusa_scope: { project_root: "/fixture", continuity_ref: "thread", workpoint_id: "current" } }), undefined);
+    for (const conflict of [{ project_ref: "other" }, { project_root: "/foreign" }, { project: "other" },
+      { continuity_ref: "foreign" }, { workpoint_id: "old" }, { workstream_key: "/other::thread" }]) {
+      assert.match(block(project, tool, { focusa_scope: { ...exact, ...conflict } }), /verified Focusa/);
+    }
+    assert.match(block(project, tool, { focusa_scope: { project_ref: "project:fixture" } }), /verified Focusa/);
+    assert.match(block(project, "mcp", { tool, args: JSON.stringify({ session_mode: "ad_hoc" }) }), /verified Focusa/);
+    assert.equal(block(project, "mcp__uiai_browser", { tool, args: { focusa_scope: exact } }), undefined);
     assert.equal(block(privateSession, tool, {}), undefined);
+    assert.match(block(privateSession, tool, { focusa_scope: exact }), /unsealed/);
+    assert.match(block(undefined, tool, {}), /verified Focusa/);
   }
   assert.equal(block(project, "uiai_browser_close", {}), undefined, "cleanup must not require evidence scope");
 }

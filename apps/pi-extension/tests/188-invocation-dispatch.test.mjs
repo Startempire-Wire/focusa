@@ -6,7 +6,7 @@ import { loadPureSourceModule, loadSourceSection } from './helpers/source-sectio
 // Execute production scope projection, current-context accessor, both registered
 // callbacks and process adapter. Only the actual child process is a test boundary.
 const scope = loadPureSourceModule('scoped-state.ts');
-const { verifiedResumeCheckout } = loadPureSourceModule('workpoint-request-binding.ts');
+const { verifiedResumeCheckout, workpointMatchesCheckout } = loadPureSourceModule('workpoint-request-binding.ts');
 const invocations = new AsyncLocalStorage();
 const currentAttachmentKey = loadSourceSection(
   'state.ts', 'export function currentAttachmentKey()',
@@ -63,17 +63,27 @@ const { dispatchBackgroundJob, BackgroundJobToolError } = loadSourceSection(
     else finish();
   } }, '{ dispatchBackgroundJob, BackgroundJobToolError }'
 );
+let ledger = { status: 'ok', jobs: [] };
+let ledgerReads = 0;
 const dependencies = {
   currentAttachmentKey,
+  attachmentKeysEqual: loadPureSourceModule('background-progress.ts').attachmentKeysEqual,
+  backgroundCommandArgv: loadSourceSection('background-job-tools.ts', 'export function backgroundCommandArgv(', 'export function parseBackgroundJobDispatchReceipt(', {}, 'backgroundCommandArgv'),
+  readBackgroundJobs: async (_base, id) => {
+    ledgerReads++;
+    if (!ledger) throw Error('ledger unavailable');
+    return id ? {status:'ok', job:ledger.jobs.find(job=>job.job_id===id)} : ledger;
+  },
   getAttachmentRuntime: () => ({ sessionCwd: '/root' }),
   projectAttachmentEnvironment: scope.projectAttachmentEnvironment,
   dispatchBackgroundJob, BackgroundJobToolError,
   northStarRecoveryTools: () => ['focusa_workpoint_resume'],
-  toolResult: (ok, status, message, data) => ({ ok, status, message, data }),
+  toolResult: (ok, status, message, data) => ({ ok, status, message, data, details: { data } }),
 };
 const sections = [['function backgroundJobErrorDetails(', 'function safeErrorText(']];
 const single = loadRegisteredTool('focusa_bg_run', dependencies, sections);
 const many = loadRegisteredTool('focusa_bg_run_many', dependencies, sections);
+const status = loadRegisteredTool('focusa_bg_status', dependencies, sections);
 const registered = ['a', 'b'].map((id) => scope.registerVerifiedScopeRef({
   scope_kind: 'project', scope_id: `project:test-${id}`, root_path: `/work/project-${id}`,
   canonical_name: `Source fixture ${id}`, fingerprint: `fixture-${id}`,
@@ -184,7 +194,18 @@ try {
   deferChild = false;
 
   childFailure = true;
+  const prior = { ...keyA, instance_id:'prior-process' };
+  const record = (attachment, job_id) => ({ attachment, job_id, status:'completed', exit_code:0,
+    command:'/bin/sh -lc printf source-only', name:'preserved rejection', cwd:'/tmp/workload', output_tail:'PRIVATE-TAIL' });
+  ledger = { status:'ok', jobs:[record(prior,'historical'), record(keyB,'foreign')], reconciliation_events:['foreign-event'] };
+  const beforeRefusal = spawned.length;
   result = await runSingle(keyA, 'preserved rejection');
+  assert.equal(spawned.length, beforeRefusal+1, 'recovery must not retry a refused dispatch');
+  assert.deepEqual(result.data.receipt_reconciliation.candidates.map(row=>row.job_id),['historical']);
+  assert.equal(result.data.receipt_reconciliation.candidates[0].origin,'prior_instance');
+  assert.equal(result.data.operation_admission,'refused');
+  assert.equal(result.data.job_completed,false);
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE-TAIL|foreign|printf source-only/);
   assert.equal(result.ok, false);
   assert.equal(result.data.failure_class, 'north_star_admission_blocked');
   assert.equal(result.status, 'dispatch_refused');
@@ -193,9 +214,75 @@ try {
   assert.ok(!JSON.stringify(result).includes('environment-canary'));
   assert.ok(!JSON.stringify(result).includes('fixture-instance-'));
   assert.ok(!JSON.stringify(result).includes('FOCUSA_ATTACHMENT_KEY_V1'));
+  const lookup = job_id => invocations.run(keyA, () => status.execute('lookup',{job_id}));
+  assert.equal((await lookup('foreign')).ok,false);
+  const previous = await lookup('historical');
+  assert.equal(previous.data.origin,'prior_instance'); assert.equal(previous.data.job_completed,true);
+  assert.doesNotMatch(JSON.stringify(previous),/PRIVATE-TAIL|prior-process/);
+  assert.doesNotMatch(JSON.stringify(await lookup()),/foreign|historical|PRIVATE-TAIL/);
+  const beforeBatch = ledgerReads;
+  const batch = await runMany(keyA);
+  assert.equal(ledgerReads,beforeBatch+1,'one ledger read per failed batch');
+  assert.ok(batch.data.failures.every(f=>f.operation_admission==='refused' && f.retry_safe===false));
+  assert.doesNotMatch(JSON.stringify(batch),/source_recovery_test|PRIVATE-TAIL/);
+  ledger = null;
+  const uncertain = await runSingle(keyA);
+  assert.equal(uncertain.data.receipt_reconciliation.state,'ledger_unavailable');
+  assert.equal(uncertain.data.retry_safe,false);
   await assert.rejects(dispatchBackgroundJob({ name: 'missing', command: 'printf none', cwd: '/tmp', env: null }),
     (error) => error instanceof BackgroundJobToolError && error.failureClass === 'attachment_scope_missing');
-  console.log('Spec188 production scope projection, registered single/many consumers, concurrent isolation, fail-closed and rejection propagation passed; no real job or installed proof claimed.');
+  // #693: use the real transfer registration and dispatch consumer. A saved
+  // record, healthy bootstrap and advisory card are insufficient on their own.
+  const projectRoot = keyA.workstream.root_scope.root_path;
+  const cid = keyA.workstream.continuity_id;
+  const actor = { sessionFrameKey:keyA.session_id, sessionCwd:projectRoot, continuityId:cid,
+    currentAsk:{text:'Continue the existing check'}, projectBindingDecisions:{} };
+  const gate = {status:'completed',authority:'daemon_owned',canonical:true,project_root:projectRoot,
+    projection:{schema:'focusa.north_star_projection.v1',status:'missing',continuity_id:cid,project_root:projectRoot},
+    trajectory_integrity_guard:{status:'READY'},workpoint_linkage:{status:'linked',frontier_status:'ready',
+      project_root:projectRoot,continuity_id:cid,workpoint_id:'pending-check'}};
+  const transfer = loadRegisteredTool('focusa_session_transfer', {
+    ...scope, currentAttachmentKey, verifiedResumeCheckout, workpointMatchesCheckout,
+    getAttachmentRuntime:()=>actor, getSessionFrameKey:()=>actor.sessionFrameKey,
+    resolveFocusaToolProjectRoot: async r=>r, buildFocusaSessionIdentity:async()=>({}), compactApiEcho:v=>v,
+    canonicalDaemonNorthStarReadiness:loadSourceSection('north-star.ts','export function canonicalDaemonNorthStarReadiness(',
+      'export type NorthStarSurfaceState',{normalizeProjectRoot:String},'canonicalDaemonNorthStarReadiness'),
+    focusaFetchDetailed:async path=>{
+      if(path.startsWith('/project/north-star-gate?')) return {ok:true,body:gate};
+      if(path==='/workpoint/resume') return {ok:true,body:{canonical:true,status:'completed',resume_packet:{
+        workpoint:{canonical:true,workpoint_id:'pending-check',project_root:projectRoot,continuity_id:cid}}}};
+      assert.match(path,/^\/(project\/(session-transfer|card)|trajectory\/view)/);
+      return {ok:true,body:{bootstrap_ready:true}};
+    },
+  },sections);
+  const resume=()=>invocations.run(keyA,()=>transfer.execute('retry',{action:'continue',project_root:projectRoot,continuity_id:cid}));
+  const initialCount=spawned.length;
+  const detached=await resume();
+  assert.equal(detached.details.continuation.record_recovered,true);
+  assert.equal(detached.details.continuation.attached,false);
+  assert.equal(detached.details.ok,false);
+  actor.projectBindingDecisions[actor.sessionFrameKey]={state:'BOUND',selected_project_root:projectRoot,
+    selected_worktree_root:projectRoot,continuity_id:cid};
+  const incomplete=await resume();
+  assert.equal(incomplete.details.continuation.attached,true);
+  assert.equal(incomplete.details.frontier,'trajectory_projection_missing');
+  assert.equal(incomplete.details.ok,false);
+  assert.match(incomplete.content[0].text,/continue independent authorized work/);
+  assert.doesNotMatch(incomplete.content[0].text,/permission|authorize again|bypass/);
+  gate.projection.status='complete';
+  const verified=await resume();
+  assert.equal(verified.details.frontier,'verified'); assert.equal(verified.details.ok,true);
+  assert.equal(verified.details.operation_admission,'not_checked');
+  assert.equal(verified.details.job_completed,null);
+  assert.equal(spawned.length,initialCount,'resuming cannot implicitly replay a pending job');
+  ledger={status:'ok',jobs:[]}; childFailure=false;
+  const admitted=await runSingle(keyA,'pending check');
+  assert.equal(admitted.data.operation_admission,'admitted');assert.equal(admitted.data.job_completed,false);
+  const id=admitted.data.receipt.job_id;
+  ledger.jobs=[record(keyA,id)];
+  assert.equal((await lookup(id)).data.job_completed,true);
+  assert.equal(spawned.length,initialCount+1);
+  console.log('Registered transfer, scoped dispatch, denial, and completion fixtures passed; no installed proof claimed.');
 } finally {
   if (saved === undefined) delete process.env.FOCUSA_ATTACHMENT_KEY_V1;
   else process.env.FOCUSA_ATTACHMENT_KEY_V1 = saved;

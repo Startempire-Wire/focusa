@@ -340,6 +340,9 @@ function toolFixture(onFetch = () => {}, response = reply(), adoptionAllowed = t
       return { ok: transportOk, status: transportOk ? 200 : 500, body: response };
     },
     scopeRecoveryContext: () => null,
+    stampWorkpointPacketForCurrentPiSession: p => p,
+    timeoutPreservedText: () => 'lookup timed out',
+    compactFallbackPacket: p => p,
     summarizeWorkpointResponse: () => 'fixture response',
     explainWorkLoopResult: () => 'fixture transport failure',
     normalizeWorkpointResumePacketEnvelope: p => ({ ...p.resume_packet }),
@@ -477,6 +480,17 @@ test('1000 captured transitions reject obsolete replies without changing state',
   assert.deepEqual(r, before);
 });
 
+test('timed out resume leaves the saved assignment intact without substituting a new checkpoint', async () => {
+  const f = toolFixture(() => {}, {failure_class:'hot_path_timeout'},false,false);
+  const original = {mission:'private saved assignment', workpoint_id:'old'};
+  f.r.activeWorkpointPacket = original;
+  const result = await f.tool.execute('fixture-timeout', { continuity_id:'different' });
+  assert.equal(result.details.canonical,false);
+  assert.equal(result.details.fallback_packet.action_authority_for_current_ask,false);
+  assert.equal(f.r.activeWorkpointPacket,original);
+  assert.doesNotMatch(JSON.stringify(result),/private saved assignment|focusa_workpoint_checkpoint/);
+});
+
 test('local scope rejection overrides a positive response authority flag', async () => {
   const f = toolFixture(() => {}, reply(), false);
   const result = await f.tool.execute('fixture-call', {});
@@ -606,13 +620,14 @@ function startupRecoveryFixture(data, fresh = null) {
   const setters = Object.fromEntries(['setLastProjectVerify', 'setLastProjectIdentity',
     'setLastProjectRootResolution', 'setLastTrajectoryClarity', 'setLatestReportSummary']
     .map(name => [name, () => order.push(name)]));
+  order.push('adopt');
+  if (!adopt(data, r.sessionFrameKey, r.sessionCwd)) return { r, order };
   loadSourceSection('session.ts', '        // §33.5 + §33.7: restore resumable session metadata',
     '        // Explicitly clear stale pollution', {
       ...setters, getAttachmentRuntime: () => r, d: data, ctx: { cwd: r.sessionCwd },
       eventSessionId: r.sessionFrameKey, selectedBindingRoot: r.sessionCwd, localBinding: {},
       setTurnCount: count => { r.turnCount = count; }, setTotalCompactions() {},
       seedCurrentAskFromPersistedState: (ctx, d) => { order.push('seed'); seed(ctx, d); },
-      adoptPersistedContinuityForSession: (...args) => { order.push('adopt'); adopt(...args); },
     }, 'undefined');
   return { r, order };
 }
@@ -624,7 +639,7 @@ function startupSavedState() {
     lastProjectIdentity: { project_root: r.sessionCwd },
     activeWorkpointPacket: { project_root: r.sessionCwd, continuity_id: r.continuityId,
       session_id: r.sessionFrameKey,
-      canonical: true, mission: 'specific saved task',
+      canonical: true, workpoint_id: 'saved', mission: 'specific saved task',
       action_authority_for_current_ask: true, matches_current_ask_scope: true,
       current_ask_scope: { action_authority_for_current_ask: true, matches_current_ask_scope: true } } };
 }

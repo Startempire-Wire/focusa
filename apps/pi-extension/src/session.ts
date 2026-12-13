@@ -7,7 +7,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import {
-  captureResumeRequest, evaluateResumeRequest, readResumeWithPrimaryCompatibility, stampResumeRequest,
+  captureResumeRequest, evaluateResumeRequest, readResumeWithPrimaryCompatibility, stampResumeRequest, workpointMatchesCheckout,
 } from "./workpoint-request-binding.js";
 import { existsSync } from "fs";
 import { join } from "path";
@@ -1152,6 +1152,25 @@ function seedCurrentAskFromPersistedState(ctx: any, data: any) {
   return;
 }
 
+// Select once, before looking at project hints. A damaged newest anchor must
+// not revive older scope or intent. Forks do not inherit their parent's actor.
+function nativeRecoveryForSession(entries: readonly any[], sessionId: string) {
+  if (!sessionId) return null;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry.type !== "custom" || !["focusa-state", "focusa-wbm-state"].includes(entry.customType) ||
+        entry.data?.sessionId !== sessionId) continue;
+    const data = loadPersistedRecoveryState(entry.data);
+    if (!data || data.sessionId !== sessionId) return null;
+    const binding = data.projectBindingDecisions?.[sessionId];
+    const decision = binding?.continuity_id && binding.continuity_id === data.continuityId &&
+      normalizeProjectRoot(binding.canonical_parent_root || binding.selected_project_root) === normalizeProjectRoot(data.projectRoot)
+      ? binding as ProjectBindingDecisionV1 : null;
+    return { anchor: entry.data, data, decision };
+  }
+  return null;
+}
+
 function seedAdHocRequestFromNativeRecovery(anchor: any, recovered: any, sessionId: string): void {
   const runtime = getAttachmentRuntime();
   const key = currentAttachmentKey();
@@ -1449,28 +1468,9 @@ export function registerSession(pi: ExtensionAPI) {
     // state. Pi ALWAYS gets its own FRESH frame. Only WBM mode may reuse frames.
     const entries = ctx.sessionManager.getEntries();
     refreshNativeSessionPressure(ctx, "session_start", entries);
-    let persistedBindingRoot = "";
-    let persistedBindingDecision: ProjectBindingDecisionV1 | null = null;
-    for (let i = entries.length - 1; i >= 0; i--) {
-      const entry = entries[i];
-      if (
-        entry.type === "custom" &&
-        (entry.customType === "focusa-wbm-state" || entry.customType === "focusa-state") &&
-        entry.data
-      ) {
-        const recovered = loadPersistedRecoveryState(entry.data);
-        persistedBindingRoot = persistedProjectRootFromState(recovered);
-        const recoveredDecisions = recovered?.projectBindingDecisions;
-        if (recoveredDecisions && typeof recoveredDecisions === "object") {
-          const latest = Object.values(recoveredDecisions).at(-1);
-          if (latest && typeof latest === "object")
-            persistedBindingDecision = latest as ProjectBindingDecisionV1;
-        }
-        if (persistedBindingRoot || persistedBindingDecision) break;
-      }
-    }
-
-    if (persistedBindingDecision) setCurrentProjectBindingDecision(persistedBindingDecision, eventSessionId);
+    const recovery = nativeRecoveryForSession(entries, eventSessionId);
+    const persistedBindingRoot = persistedProjectRootFromState(recovery?.data);
+    const persistedBindingDecision = recovery?.decision ?? null;
 
     const bindingResolutionStartedAt = Date.now();
     getAttachmentRuntime().projectBindingTelemetry.startup_count += 1;
@@ -1541,6 +1541,27 @@ export function registerSession(pi: ExtensionAPI) {
       });
     }
 
+    // Reconcile the saved session before creating a provisional continuity. A
+    // read selector, a different checkout, or a foreign native ID cannot bind it.
+    let sameSessionRecovery = false;
+    if (!bindingAmbiguous && recovery && persistedBindingDecision?.state === "BOUND" &&
+        selectedBindingRoot && selectedBindingRoot === normalizeProjectRoot(recovery.data.projectRoot) &&
+        selectedBindingRoot === normalizeProjectRoot(persistedBindingRoot) &&
+        normalizeProjectRoot(persistedBindingDecision.selected_worktree_root) === normalizeProjectRoot(selectedBindingCandidate?.active_worktree_root) &&
+        !!persistedBindingDecision.selected_worktree_root &&
+        recovery.data.activeWorkpointPacket?.canonical === true &&
+        workpointMatchesCheckout(recovery.data.activeWorkpointPacket, persistedBindingDecision.working_subpath_id || "primary",
+          selectedBindingRoot === normalizeProjectRoot(persistedBindingDecision.selected_worktree_root)) &&
+        (recovery.anchor.schema === COMPACTION_PERSISTENCE_ANCHOR_SCHEMA ||
+          recovery.anchor.schema === COMPACTION_PERSISTENCE_ANCHOR_REF_SCHEMA)) {
+      const caller = currentAttachmentKey();
+      if (caller?.session_id === eventSessionId && (isSessionBootstrapAttachment(caller) ||
+          (caller.workstream.root_scope.scope_kind === "project" &&
+           caller.workstream.root_scope.root_path === selectedBindingRoot &&
+           caller.workstream.continuity_id === persistedBindingDecision.continuity_id))) {
+        sameSessionRecovery = true;
+      }
+    }
     const previousBindingDecision = currentProjectBindingDecision(eventSessionId);
     const offlineBindingReuse =
       bindingPayload === null &&
@@ -1556,7 +1577,8 @@ export function registerSession(pi: ExtensionAPI) {
         previousBindingDecision?.selected_worktree_root === selectedBindingCandidate?.active_worktree_root
         ? previousBindingDecision?.working_subpath_id : undefined,
       canonicalParentRoot: selectedBindingCandidate?.canonical_parent_root,
-      continuityId: selectedBindingRoot ? ensureContinuityId(selectedBindingRoot) : "unbound",
+      continuityId: sameSessionRecovery && persistedBindingDecision ? persistedBindingDecision.continuity_id :
+        selectedBindingRoot ? ensureContinuityId(selectedBindingRoot) : "unbound",
       candidates: bindingCandidates,
       ambiguous: bindingAmbiguous,
       selectedRootSafe: !!selectedBindingRoot && isProjectRootAuthoritySafe(selectedBindingRoot),
@@ -1584,35 +1606,16 @@ export function registerSession(pi: ExtensionAPI) {
     let persistedStateFound = false;
     let persistedProjectRoot = "";
     let projectMismatchDetected = bindingAmbiguous;
-    let sawNativeRecovery = false;
-    for (let i = entries.length - 1; i >= 0; i--) {
-      const e = entries[i];
-      if (
-        e.type === "custom" &&
-        (e.customType === "focusa-wbm-state" || e.customType === "focusa-state") &&
-        e.data
-      ) {
-        const anchor = e.data as { sessionId?: string; schema?: string };
-        const d = loadPersistedRecoveryState(anchor);
-        if (!sawNativeRecovery && anchor.sessionId === eventSessionId &&
-            (anchor.schema === COMPACTION_PERSISTENCE_ANCHOR_SCHEMA ||
-              anchor.schema === COMPACTION_PERSISTENCE_ANCHOR_REF_SCHEMA)) {
-          // A newer unreadable anchor must not resurrect an older objective.
-          sawNativeRecovery = true;
-          if (d) seedAdHocRequestFromNativeRecovery(anchor, d, eventSessionId);
-        }
-        if (!d) continue;
-        const candidateProjectRoot = persistedProjectRootFromState(d);
-        const currentProjectRoot = selectedBindingRoot || normalizeProjectRoot(localBinding.projectRoot);
-        const exactRootMatch =
-          normalizeProjectRoot(candidateProjectRoot) === normalizeProjectRoot(currentProjectRoot);
-        if (candidateProjectRoot && currentProjectRoot && !exactRootMatch && !sameCanonicalProject) {
-          projectMismatchDetected = true;
-          continue;
-        }
-        persistedStateFound = !bindingAmbiguous;
-        persistedProjectRoot = candidateProjectRoot || currentProjectRoot;
-        if (bindingAmbiguous) continue;
+    if (recovery) {
+      const { anchor, data: d } = recovery;
+      seedAdHocRequestFromNativeRecovery(anchor, d, eventSessionId);
+      const currentProjectRoot = selectedBindingRoot || normalizeProjectRoot(localBinding.projectRoot);
+      const exactRootMatch = normalizeProjectRoot(persistedBindingRoot) === normalizeProjectRoot(currentProjectRoot);
+      if (persistedBindingRoot && currentProjectRoot && !exactRootMatch && !sameCanonicalProject) {
+        projectMismatchDetected = true;
+      } else if (sameSessionRecovery && adoptPersistedContinuityForSession(d, eventSessionId, selectedBindingRoot)) {
+        persistedStateFound = true;
+        persistedProjectRoot = persistedBindingRoot;
         // §33.5 + §33.7: restore resumable session metadata and safe local shadow,
         // but do not blindly reuse stale frame identity outside WBM mode.
         getAttachmentRuntime().localDecisions = d.decisions || [];
@@ -1651,18 +1654,14 @@ export function registerSession(pi: ExtensionAPI) {
           getAttachmentRuntime().sessionProjectClassification = d.sessionProjectClassification;
         if (d.piSessionProjectRegistry)
           getAttachmentRuntime().piSessionProjectRegistry = d.piSessionProjectRegistry;
-        adoptPersistedContinuityForSession(
-          d,
-          eventSessionId,
-          selectedBindingRoot || localBinding.projectRoot
-        );
         // The existing identity/continuity owners must be adopted before the
         // request's exact scope is compared; captured input still takes priority.
         if (d.currentAsk?.sessionRoute !== "ad_hoc") seedCurrentAskFromPersistedState(ctx, d);
         // Explicitly clear stale pollution — do NOT carry across sessions
         getAttachmentRuntime().localConstraints = [];
         getAttachmentRuntime().localFailures = [];
-        break;
+      } else if (sameSessionRecovery) {
+        projectMismatchDetected = true;
       }
     }
 

@@ -1059,15 +1059,40 @@ function projectBrowserScopeBlock(
   toolName: string,
   input: Record<string, unknown>,
 ): string | undefined {
-  if (key?.workstream.root_scope.scope_kind !== "project") return undefined;
-  // These UIAI entrypoints can open an unsealed research session or return
-  // unsealed artifacts when no project evidence scope is transmitted.
-  if (!/^(uiai_search|uiai_source_to_markdown|uiai_browser_open|uiai_browser_read|uiai_browser_screenshot|uiai_screenshot)$/.test(toolName)) return undefined;
+  // The Pi and MCP adapters must make the same decision before dispatch.
+  if (toolName === "mcp" || toolName === "mcp__uiai_browser") {
+    toolName = String(input.tool || "");
+    let args = input.args;
+    if (typeof args === "string") {
+      try { args = JSON.parse(args); } catch { args = undefined; }
+    }
+    input = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
+  }
+  if (!/^uiai_(search|source_to_markdown|browser_(open|read|screenshot)|screenshot)$/.test(toolName)) return undefined;
   const scope = input.focusa_scope as Record<string, unknown> | undefined;
-  // Leave exact scope and evidence validation to UIAI. Require its project
-  // anchor here so an empty or unrelated envelope cannot select unsealed mode.
-  if ([scope?.project_ref, scope?.project_root].some(ref => typeof ref === "string" && ref.trim())) return undefined;
-  return "This project session needs verified Focusa evidence scope for browser research or capture. Omitting scope cannot turn project work into unsealed ad hoc work.";
+  if (isCurrentAdHocRequest(key, getAttachmentRuntime().currentAsk)) {
+    return scope == null ? undefined : "Ad hoc browser research is unsealed. Promote the selected work before attaching project evidence.";
+  }
+  const root = key?.workstream.root_scope;
+  const deny = "Browser research needs verified Focusa evidence scope for this project, continuity and Workpoint. Missing or conflicting references cannot turn project work into unsealed ad hoc work.";
+  if (!key || root?.scope_kind !== "project" || !scope || typeof scope !== "object" || Array.isArray(scope)) return deny;
+  const point = getScopedWorkpointPacket();
+  const continuity = key.workstream.continuity_id;
+  if (point?.canonical !== true || !point.workpoint_id || point.project_root !== root.root_path ||
+      point.continuity_id !== continuity) return deny;
+  // UIAI reads aliases in different orders on the header and JSON paths.
+  // Every supplied alias must agree; never synthesize evidence from a label.
+  const agrees = (fields: string[], expected: string[]) => {
+    const refs = fields.filter(field => Object.hasOwn(scope, field));
+    return refs.length > 0 && refs.every(field => typeof scope[field] === "string" &&
+      !!scope[field] && expected.includes(scope[field] as string));
+  };
+  if (!agrees(["project_ref", "project_root", "project"], [root.scope_id, root.root_path]) ||
+      ("project_root" in scope && scope.project_root !== root.root_path) ||
+      !agrees(["continuity_id", "continuity_ref", "continuity"], [continuity]) ||
+      !agrees(["workpoint_id", "workpoint_ref", "workpoint"], [point.workpoint_id]) ||
+      ("workstream_key" in scope && scope.workstream_key !== `${root.root_path}::${continuity}`)) return deny;
+  return undefined;
 }
 
 function attachCacheSafeFocusSlice(_event: any, messages: any[], text: string): any[] {
