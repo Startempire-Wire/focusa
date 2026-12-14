@@ -383,10 +383,16 @@ fn load_capture_index_from_disk(
     let path = metacog_capture_index_path(state, scope);
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
-        Err(error) => return CaptureIndexRead {
-            disk_read_status: if error.kind() == std::io::ErrorKind::NotFound { "not_found" } else { "unavailable" },
-            ..CaptureIndexRead::default()
-        },
+        Err(error) => {
+            return CaptureIndexRead {
+                disk_read_status: if error.kind() == std::io::ErrorKind::NotFound {
+                    "not_found"
+                } else {
+                    "unavailable"
+                },
+                ..CaptureIndexRead::default()
+            };
+        }
     };
     let cutoff = now - chrono::Duration::minutes(cfg.ttl_minutes);
     let mut by_id = HashMap::new();
@@ -415,8 +421,11 @@ fn load_capture_index_from_disk(
     entries.sort_by_key(|entry| Reverse(entry.created_at));
     entries.truncate(cfg.max_captures);
     CaptureIndexRead {
-        entries, excluded_foreign_entries, excluded_unqualified_entries,
-        malformed_rows, disk_read_status: "read",
+        entries,
+        excluded_foreign_entries,
+        excluded_unqualified_entries,
+        malformed_rows,
+        disk_read_status: "read",
     }
 }
 
@@ -1762,7 +1771,10 @@ mod tests {
             let mut record = capture(id, Utc::now());
             record.scope = key;
             record.content = format!("verified outcome {id}");
-            record.storage_path = fixture_root.join(format!("{id}.json")).display().to_string();
+            record.storage_path = fixture_root
+                .join(format!("{id}.json"))
+                .display()
+                .to_string();
             record
         };
         let own = scoped_capture("life-result", Some(life_key.clone()));
@@ -1781,8 +1793,10 @@ mod tests {
                 .map(capture_index_entry)
                 .collect();
             life_store.captures.push(forged_full);
-            stores.entry(business_key.clone()).or_default().capture_hot_index =
-                vec![capture_index_entry(&foreign)];
+            stores
+                .entry(business_key.clone())
+                .or_default()
+                .capture_hot_index = vec![capture_index_entry(&foreign)];
         }
         // Restored index pollution must be rejected just like hot-cache rows.
         append_capture_index_entry(&state, &life_key, &capture_index_entry(&own));
@@ -1790,7 +1804,10 @@ mod tests {
         append_capture_index_entry(&state, &life_key, &capture_index_entry(&legacy));
         append_capture_index_entry(&state, &life_key, &capture_index_entry(&colliding_foreign));
         let disk_read = load_capture_index_from_disk(
-            &state, &life_key, metacog_store_config(&state.config), Utc::now(),
+            &state,
+            &life_key,
+            metacog_store_config(&state.config),
+            Utc::now(),
         );
         assert_eq!(disk_read.entries.len(), 1);
         assert_eq!(disk_read.entries[0].scope.as_ref(), Some(&life_key));
@@ -1803,11 +1820,20 @@ mod tests {
                 .method("POST")
                 .uri("/v1/metacognition/retrieve")
                 .header("content-type", "application/json")
-                .header("x-scope-project-root", request_scope.project_root.as_deref().unwrap())
-                .header("x-scope-continuity-id", request_scope.continuity_id.as_deref().unwrap())
-                .body(Body::from(json!({
-                    "current_ask": "verified outcome", "k": 8, "summary_only": false
-                }).to_string()))
+                .header(
+                    "x-scope-project-root",
+                    request_scope.project_root.as_deref().unwrap(),
+                )
+                .header(
+                    "x-scope-continuity-id",
+                    request_scope.continuity_id.as_deref().unwrap(),
+                )
+                .body(Body::from(
+                    json!({
+                        "current_ask": "verified outcome", "k": 8, "summary_only": false
+                    })
+                    .to_string(),
+                ))
                 .unwrap();
             let response = app.clone().oneshot(request).await.unwrap();
             assert_eq!(response.status(), StatusCode::OK);
@@ -1823,9 +1849,16 @@ mod tests {
                 assert_eq!(body["scope_integrity"]["excluded_unqualified_entries"], 2);
                 assert_eq!(body["scope_integrity"]["full_record_scope_mismatches"], 1);
                 assert_eq!(body["candidates"][0]["summary_only"], true);
-                assert_eq!(body["candidates"][0]["qualification_warnings"][0], "full_record_scope_mismatch_using_scoped_summary");
+                assert_eq!(
+                    body["candidates"][0]["qualification_warnings"][0],
+                    "full_record_scope_mismatch_using_scoped_summary"
+                );
             }
-            assert!(!body.to_string().contains("foreign full record must not be exposed"));
+            assert!(
+                !body
+                    .to_string()
+                    .contains("foreign full record must not be exposed")
+            );
             assert!(!body.to_string().contains("unqualified-result"));
         }
     }
@@ -1833,22 +1866,40 @@ mod tests {
     #[tokio::test]
     async fn retrieve_scope_qualification_does_not_bypass_permission_or_missing_scope() {
         let (state, _persistence) = crate::routes::turn::tests::setup_state(None).await;
-        let request = || Json(RetrieveBody {
-            current_ask: "existing outcome".to_string(),
-            scope_tags: vec![], k: 5, cursor: None, summary_only: true,
-        });
+        let request = || {
+            Json(RetrieveBody {
+                current_ask: "existing outcome".to_string(),
+                scope_tags: vec![],
+                k: 5,
+                cursor: None,
+                summary_only: true,
+            })
+        };
         let missing = retrieve(
-            State(state), ScopeContext::default(), HeaderMap::new(), request(),
-        ).await.unwrap_err();
+            State(state),
+            ScopeContext::default(),
+            HeaderMap::new(),
+            request(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(missing.0, StatusCode::BAD_REQUEST);
 
-        let (state, _persistence) = crate::routes::turn::tests::setup_state(Some("test-only-token".into())).await;
+        let (state, _persistence) =
+            crate::routes::turn::tests::setup_state(Some("test-only-token".into())).await;
         let scope = ScopeContext {
-            project_root: Some(PathBuf::from(&state.config.data_dir).join("permission-project").display().to_string()),
+            project_root: Some(
+                PathBuf::from(&state.config.data_dir)
+                    .join("permission-project")
+                    .display()
+                    .to_string(),
+            ),
             continuity_id: Some("permission-continuity".to_string()),
             ..ScopeContext::default()
         };
-        let denied = retrieve(State(state), scope, HeaderMap::new(), request()).await.unwrap_err();
+        let denied = retrieve(State(state), scope, HeaderMap::new(), request())
+            .await
+            .unwrap_err();
         assert_eq!(denied.0, StatusCode::FORBIDDEN);
     }
 
@@ -1856,29 +1907,61 @@ mod tests {
     async fn retrieve_reports_unreadable_or_malformed_index_as_partial_not_empty_knowledge() {
         let (state, _persistence) = crate::routes::turn::tests::setup_state(None).await;
         let scope_context = ScopeContext {
-            project_root: Some(PathBuf::from(&state.config.data_dir).join("index-integrity-project").display().to_string()),
+            project_root: Some(
+                PathBuf::from(&state.config.data_dir)
+                    .join("index-integrity-project")
+                    .display()
+                    .to_string(),
+            ),
             continuity_id: Some("index-integrity-continuity".to_string()),
             ..ScopeContext::default()
         };
         let scope = scope_context.require_workstream_key().unwrap();
         let path = metacog_capture_index_path(&state, &scope);
-        let request = || Json(RetrieveBody {
-            current_ask: "prior result".into(), scope_tags: vec![], k: 5,
-            cursor: None, summary_only: true,
-        });
-        let missing = retrieve(State(state.clone()), scope_context.clone(), HeaderMap::new(), request()).await.unwrap().0;
+        let request = || {
+            Json(RetrieveBody {
+                current_ask: "prior result".into(),
+                scope_tags: vec![],
+                k: 5,
+                cursor: None,
+                summary_only: true,
+            })
+        };
+        let missing = retrieve(
+            State(state.clone()),
+            scope_context.clone(),
+            HeaderMap::new(),
+            request(),
+        )
+        .await
+        .unwrap()
+        .0;
         assert_eq!(missing["scope_integrity"]["disk_read_status"], "not_found");
         assert_eq!(missing["scope_integrity"]["status"], "qualified");
         // A directory is deterministically unreadable as a JSONL file, even
         // when this test runs with privileges that ignore file permissions.
         fs::create_dir_all(&path).unwrap();
-        let unreadable = retrieve(State(state.clone()), scope_context.clone(), HeaderMap::new(), request()).await.unwrap().0;
-        assert_eq!(unreadable["scope_integrity"]["disk_read_status"], "unavailable");
+        let unreadable = retrieve(
+            State(state.clone()),
+            scope_context.clone(),
+            HeaderMap::new(),
+            request(),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(
+            unreadable["scope_integrity"]["disk_read_status"],
+            "unavailable"
+        );
         assert_eq!(unreadable["scope_integrity"]["status"], "partial");
         assert_eq!(unreadable["candidates"], json!([]));
         fs::remove_dir(&path).unwrap();
         fs::write(&path, "invalid-json\n\n").unwrap();
-        let malformed = retrieve(State(state), scope_context, HeaderMap::new(), request()).await.unwrap().0;
+        let malformed = retrieve(State(state), scope_context, HeaderMap::new(), request())
+            .await
+            .unwrap()
+            .0;
         assert_eq!(malformed["scope_integrity"]["disk_read_status"], "read");
         assert_eq!(malformed["scope_integrity"]["malformed_index_rows"], 1);
         assert_eq!(malformed["scope_integrity"]["status"], "partial");
@@ -2064,4 +2147,3 @@ mod tests {
         assert_eq!(store.evaluations[0].evaluation_id, "e2");
     }
 }
-
