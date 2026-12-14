@@ -36,7 +36,8 @@ for (const version of versions) {
       assert.equal(query.get('continuity_id'), 'test-awareness-compat');
       assert.equal(query.get('session_id'), 'fixture-session');
       for (const name of ['agent_id', 'operator_id', 'workspace_id']) assert.equal(query.has(name), false);
-      return { ok: true, json: async () => ({ rendered_card: 'fixture awareness card' }) };
+      return { ok: true, json: async () => ({ rendered_card: 'fixture awareness card', canonical: true,
+        project_root: tmpdir(), continuity_id: 'test-awareness-compat' }) };
     };
     try {
       assert.deepEqual(await registrations[0].handler({}, { sessionKey: 'fixture-session' }),
@@ -85,7 +86,7 @@ test('disabled plugin does not register hooks or tools', () => {
 
 test('discovery can read the bounded catalog without project or session data', async (t) => {
   const tools = [];
-  plugin.register({ pluginConfig: { focusaUrl: 'https://focusa.invalid' }, logger: { info() {}, warn() {} }, on() {}, registerTool(tool) { tools.push(tool); } });
+  plugin.register({ pluginConfig: { focusaUrl: 'https://focusa.invalid' }, logger: { info() {}, warn() {} }, on() {}, registerTool(tool) { tools.push(tool.contextVersion === 2 ? tool.create({ assertInvocationCurrent() {} }) : tool); } });
   const manifest = JSON.parse(readFileSync(new URL('./openclaw.plugin.json', import.meta.url)));
   assert.deepEqual(tools.map(tool => tool.name), manifest.contracts.tools);
   const [tool] = tools;
@@ -164,3 +165,4 @@ test('endpoint failure retains degraded fallback', async () => {
     assert.doesNotMatch(result.prependContext, /fixture endpoint unavailable/);
   } finally { globalThis.fetch = oldFetch; }
 });
+

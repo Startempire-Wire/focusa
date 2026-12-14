@@ -12,7 +12,7 @@
   "scripts": {
     "build": "node build.mjs",
     "check": "node build.mjs --check",
-    "test": "node build.mjs && node --test compat.test.mjs"
+    "test": "node build.mjs && node --test compat.test.mjs workpoint.test.mjs metacog.test.mjs"
   },
   "openclaw": {
     "extensions": [
@@ -20,3 +20,4 @@
     ]
   }
 }
+
