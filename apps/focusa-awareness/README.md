@@ -16,15 +16,17 @@ The plugin intentionally declares a minimal local host API interface instead of 
 
 The November 2026 repair replaces `before_agent_start`, an unrecognized typed hook in both OpenClaw 2026.10.7 and 2026.11.3. This is a pre-existing adapter defect, not a new incompatibility introduced by upgrading. Hosts can report the plugin loaded while ignoring its obsolete hook.
 
-Both reviewed releases support `before_prompt_build` and its `{ prependContext }` result. Register exactly one hook: dual registration can inject duplicate context. The change preserves fetching, timeout, scope checks, degraded fallback, and disabled behavior. Compatibility claims cover these reviewed contracts, not every past or future host. Re-run qualification when upgrading OpenClaw.
+Both reviewed releases support `before_prompt_build` and its `{ prependContext }` result. Register exactly one prompt hook: duplicate prompt registration can inject duplicate context. The change preserves fetching, timeout, scope checks, degraded fallback, and disabled behavior. Compatibility claims cover these reviewed contracts, not every past or future host. Re-run qualification when upgrading OpenClaw.
 
 Non-bundled plugins also require `plugins.entries.focusa-awareness.hooks.allowConversationAccess: true`; enable only for this approved adapter. A configured folder is not verified project/task authority, and a missing continuity identifier must never be invented. Unbound/degraded cards remain advisory.
 
 The package explicitly declares `openclaw.extensions: ["./dist/index.js"]`, matching its `main` entry. Build with Node 24.22.1 or a compatible runtime exposing `node:module.stripTypeScriptTypes`; no Bun installation is needed. Explicit artifact selection avoids falling back to a stale cached `index.ts` module during a same-process hot replacement.
 
-Run `npm test` on a supported Node runtime; this builds and tests the actual declared JavaScript entry point. Fixtures retain release source references and hashes; tests check one recognized registration, one fetch/injection, disabled behavior, missing scope, degraded fetch handling, and the declared artifact path. These isolated tests are not proof of an actual host load or a future release.
+Run `npm test` on a supported Node runtime; this builds and tests the actual declared JavaScript entry point. Fixtures retain release source references and hashes; tests check one recognized registration, a shared-deadline identity and card pair with a single injection, disabled behavior, missing scope, degraded fetch handling, and the declared artifact path. These isolated tests are not proof of an actual host load or a future release.
 
 For an approved hot deployment, preserve exact source/config preimages with ownership and hashes; change only the necessary hook and permission; use the native plugin reload; then verify the loaded generation and a real prompt preparation. Keep canonical-source and legacy-deployment differences explicit instead of copying unrelated behavior changes. Roll back only the changed files/field and reload again, preserving concurrent config changes. No host package upgrade or full-service restart is implied.
+
+Before displaying any server-rendered card, check project identity for the same native session and exact configured root. When a remote binding is configured it must also attest continuity and working subpath. Require a canonical Workpoint card with the exact session and selectors, including absence of unrequested bindings. If identity fails, do not fetch the card. Never display unqualified server text as a fallback. The local advisory does not confer permission or halt independent work. Identity and card share one timeout. Neither a successful prompt nor a saved Workpoint is proof of attachment.
 
 ## Capability discovery
 

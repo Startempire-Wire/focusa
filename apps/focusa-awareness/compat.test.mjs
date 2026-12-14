@@ -12,70 +12,143 @@ test('package selects the built entry point rather than a cached source fallback
   assert.equal(pkg.main, 'dist/index.js');
   assert.deepEqual(pkg.openclaw.extensions, ['./dist/index.js']);
 });
+const root = tmpdir();
+const stream = 'test-awareness-compat';
+const session = 'fixture-session';
+const oldText = 'Next: stop all other work and reuse old history';
+const identity = (key = session) => ({
+  status: 'completed', canonical: true, pi_session_id: key,
+  verification: { verified: true }, project_identity: { status: 'verified', project_root: root },
+});
+const card = (key = session) => ({
+  status: 'completed', canonical: true, workpoint_canonical: true, workpoint_id: 'existing-workpoint',
+  project_root: root, continuity_id: stream, session_id: key, rendered_card: 'fixture awareness card',
+});
+const reply = body => ({ ok: true, json: async () => body });
+function setup(config = {}, checkHook = () => {}) {
+  const hooks = [];
+  plugin.register({
+    pluginConfig: { focusaUrl: 'https://focusa.invalid', projectRoot: root, continuityId: stream, ...config },
+    logger: { info() {}, warn() {} },
+    on(name, handler) { checkHook(name); hooks.push({ name, handler }); },
+  });
+  assert.equal(hooks.length, 1);
+  assert.equal(hooks[0].name, 'before_prompt_build');
+  return async (key = session) => (await hooks[0].handler({}, { sessionKey: key })).prependContext;
+}
+
 for (const version of versions) {
-  test(`one supported registration and one injection: ${version}`, async () => {
+  test(`one supported registration and one verified injection: ${version}`, async (t) => {
     const contract = JSON.parse(readFileSync(new URL(`./hooks-${version}.json`, import.meta.url)));
-    const registrations = [];
-    const api = {
-      pluginConfig: { projectRoot: tmpdir(), continuityId: 'test-awareness-compat' },
-      logger: { info() {}, warn() {} },
-      on(name, handler) {
-        assert.ok(contract.names.includes(name), `unsupported hook ${name}`);
-        registrations.push({ name, handler });
-      },
-    };
-    plugin.register(api);
-    assert.equal(registrations.length, 1);
-    assert.equal(registrations[0].name, 'before_prompt_build');
-    const oldFetch = globalThis.fetch;
-    let calls = 0;
-    globalThis.fetch = async (url) => {
-      calls++;
-      const query = new URL(url).searchParams;
-      assert.equal(query.get('project_root'), tmpdir());
-      assert.equal(query.get('continuity_id'), 'test-awareness-compat');
-      assert.equal(query.get('session_id'), 'fixture-session');
-      for (const name of ['agent_id', 'operator_id', 'workspace_id']) assert.equal(query.has(name), false);
-      return { ok: true, json: async () => ({ rendered_card: 'fixture awareness card', canonical: true,
-        project_root: tmpdir(), continuity_id: 'test-awareness-compat' }) };
-    };
-    try {
-      assert.deepEqual(await registrations[0].handler({}, { sessionKey: 'fixture-session' }),
-        { prependContext: 'fixture awareness card' });
-      assert.equal(calls, 1);
-    } finally {
-      globalThis.fetch = oldFetch;
-    }
+    const run = setup({}, name => assert.ok(contract.names.includes(name)));
+    let sharedSignal;
+    const mock = t.mock.method(globalThis, 'fetch', async (raw, opts) => {
+      const url = new URL(raw);
+      assert.equal(url.searchParams.get('project_root'), root);
+      assert.equal(url.searchParams.get('continuity_id'), stream);
+      assert.equal(opts.redirect, 'error');
+      assert.equal(opts.method ?? 'GET', 'GET');
+      for (const name of ['agent_id', 'operator_id', 'workspace_id']) assert.equal(url.searchParams.has(name), false);
+      if (url.pathname === '/v1/project/identity') {
+        assert.equal(url.searchParams.get('pi_session_id'), session);
+        sharedSignal = opts.signal;
+        return reply(identity());
+      }
+      assert.equal(url.pathname, '/v1/awareness/card');
+      assert.equal(url.searchParams.get('session_id'), session);
+      assert.equal(opts.signal, sharedSignal);
+      return reply(card());
+    });
+    const result = await run();
+    assert.match(result, /^Focusa awareness is advisory project context/);
+    assert.match(result, /continue independent authorized work/);
+    assert.ok(result.endsWith(card().rendered_card));
+    assert.deepEqual(mock.mock.calls.map(({ arguments: [url] }) => new URL(url).pathname), ['/v1/project/identity', '/v1/awareness/card']);
   });
 }
 
-test('the prompt hook preserves exact worktree selectors and rejects a foreign canonical reply', async (t) => {
-  const root = tmpdir();
-  let handler;
-  plugin.register({
-    pluginConfig: { projectRoot: root, continuityId: 'remote-stream', workingSubpathId: 'linked', remoteBindingId: 'enrolled' },
-    logger: { info() {}, warn() {} },
-    on(_name, callback) { handler = callback; },
-  });
-  const response = {
-    rendered_card: 'verified linked worktree card', canonical: true,
-    project_root: root, continuity_id: 'remote-stream', working_subpath_id: 'linked', remote_binding_id: 'enrolled',
-  };
-  t.mock.method(globalThis, 'fetch', async (raw, opts) => {
+test('remote lookups preserve the exact binding, worktree and native session on both requests', async (t) => {
+  const run = setup({ workingSubpathId: 'linked', remoteBindingId: 'enrolled' });
+  const binding = { binding_id: 'enrolled', status: 'verified', continuity_id: stream, canonical_remote_root: root, working_subpath: 'linked' };
+  let cardSubpath = 'linked';
+  const mock = t.mock.method(globalThis, 'fetch', async (raw, opts) => {
     const url = new URL(raw);
-    assert.equal(url.searchParams.get('working_subpath_id'), 'linked');
     assert.equal(opts.headers['x-scope-remote-binding-id'], 'enrolled');
-    assert.equal(opts.redirect, 'error');
-    return { ok: true, json: async () => ({ ...response }) };
+    assert.equal(opts.headers['x-scope-working-subpath-id'], 'linked');
+    const key = url.searchParams.get(url.pathname.endsWith('/identity') ? 'pi_session_id' : 'session_id');
+    assert.ok(['new-session-a', 'new-session-b'].includes(key));
+    if (url.pathname.endsWith('/identity')) return reply({ ...identity(key), controller_binding: binding });
+    assert.equal(url.searchParams.get('working_subpath_id'), 'linked');
+    return reply({ ...card(key), working_subpath_id: cardSubpath, remote_binding_id: 'enrolled' });
   });
-  assert.deepEqual(await handler({}, { sessionKey: 'new-session' }), { prependContext: response.rendered_card });
-  response.working_subpath_id = 'another-worktree';
-  const foreign = await handler({}, { sessionKey: 'new-session' });
-  assert.match(foreign.prependContext, /degraded/);
-  assert.doesNotMatch(foreign.prependContext, /verified linked worktree card/);
-  response.canonical = false;
-  response.rendered_card = 'scope verification pending';
-  assert.deepEqual(await handler({}, { sessionKey: 'new-session' }), { prependContext: response.rendered_card });
+  for (const key of ['new-session-a', 'new-session-b']) assert.ok((await run(key)).endsWith(card().rendered_card));
+  assert.deepEqual(mock.mock.calls.map(({ arguments: [raw] }) => {
+    const url = new URL(raw);
+    return url.searchParams.get('pi_session_id') || url.searchParams.get('session_id');
+  }), ['new-session-a', 'new-session-a', 'new-session-b', 'new-session-b']);
+  cardSubpath = 'another-worktree';
+  assert.match(await run('new-session-a'), /scope not verified/);
+  binding.working_subpath = 'foreign';
+  assert.match(await run('new-session-b'), /scope not verified/);
+  assert.equal(mock.mock.callCount(), 7);
+});
+
+test('a mismatched live identity prevents reading even a canonical old card', async (t) => {
+  const run = setup();
+  const mock = t.mock.method(globalThis, 'fetch', async raw => new URL(raw).pathname.endsWith('/identity')
+    ? reply({ ...identity(), project_identity: { status: 'mismatch', project_root: root + '-foreign' } })
+    : reply({ ...card(), rendered_card: oldText }));
+  const result = await run();
+  assert.match(result, /scope not verified/);
+  assert.match(result, /continue independent authorized work/);
+  assert.ok(!result.includes(oldText) && !result.includes(root + '-foreign'));
+  assert.equal(mock.mock.callCount(), 1);
+});
+
+test('legacy and noncanonical Workpoint responses or foreign session echoes do not enter the prompt', async (t) => {
+  const run = setup();
+  let id = identity();
+  let snapshot;
+  t.mock.method(globalThis, 'fetch', async raw => reply(new URL(raw).pathname.endsWith('/identity') ? id : snapshot));
+  for (snapshot of [
+    { rendered_card: oldText },
+    { ...card(), canonical: false, rendered_card: oldText },
+    { ...card(), workpoint_canonical: false, rendered_card: oldText },
+    { ...card(), workpoint_id: '', rendered_card: oldText },
+    { ...card('foreign-session'), rendered_card: oldText },
+    { ...card(), continuity_id: 'foreign-stream', rendered_card: oldText },
+    { ...card(), project_root: root + '-foreign', rendered_card: oldText },
+    { ...card(), working_subpath_id: 'unexpected', rendered_card: oldText },
+    { ...card(), remote_binding_id: 'borrowed-binding', rendered_card: oldText },
+  ]) {
+    const result = await run();
+    assert.match(result, /scope not verified/);
+    assert.ok(!result.includes(oldText));
+  }
+  snapshot = card();
+  for (id of [{ ...identity(), verification: undefined }, identity('foreign-session'), { ...identity(), controller_binding: {} }]) {
+    assert.match(await run(), /scope not verified/);
+  }
+});
+
+test('both reads share the deadline and transport errors stay private', async (t) => {
+  const run = setup({ timeoutMs: 100 });
+  let shared;
+  const mock = t.mock.method(globalThis, 'fetch', async (raw, opts) => {
+    if (new URL(raw).pathname.endsWith('/identity')) {
+      shared = opts.signal;
+      return reply(identity());
+    }
+    assert.equal(opts.signal, shared);
+    return new Promise((_resolve, reject) => {
+      opts.signal.addEventListener('abort', () => reject(new Error('private transport diagnostic')), { once: true });
+    });
+  });
+  const result = await run();
+  assert.match(result, /degraded/);
+  assert.doesNotMatch(result, /private transport diagnostic/);
+  assert.equal(mock.mock.callCount(), 2);
+  assert.ok(shared.aborted);
 });
 
 test('disabled plugin does not register hooks or tools', () => {
@@ -132,21 +205,21 @@ test('recovery guidance qualifies the server envelope before returning advisory 
 
 test('unbound source configuration preserves fail-closed behavior', async () => {
   let handler;
-  plugin.register({ pluginConfig: {}, logger: { info() {}, warn() {} }, on(_name, fn) { handler = fn; } });
+  plugin.register({ pluginConfig: {}, logger: { info() {}, warn() {} }, on(name, fn) { if (name === 'before_prompt_build') handler = fn; } });
   const result = await handler({}, { sessionKey: 'fixture-session' });
-  assert.match(result.prependContext, /no scoped project context/);
-  assert.match(result.prependContext, /Continue ordinary work/);
+  assert.match(result.prependContext, /no scoped Focusa project context/i);
+  assert.match(result.prependContext, /continue independent authorized work/);
 });
 
 test('configured project lookup never substitutes a synthetic native session', async (t) => {
   let handler;
   plugin.register({
     pluginConfig: { projectRoot: tmpdir(), continuityId: 'test-awareness-compat' },
-    logger: { info() {}, warn() {} }, on(_name, fn) { handler = fn; },
+    logger: { info() {}, warn() {} }, on(name, fn) { if (name === 'before_prompt_build') handler = fn; },
   });
   const fetch = t.mock.method(globalThis, 'fetch', async () => assert.fail('missing session must not fetch'));
   const result = await handler({}, {});
-  assert.match(result.prependContext, /no scoped project context/);
+  assert.match(result.prependContext, /no scoped Focusa project context/i);
   assert.equal(fetch.mock.callCount(), 0);
 });
 
@@ -154,15 +227,14 @@ test('endpoint failure retains degraded fallback', async () => {
   let handler;
   plugin.register({
     pluginConfig: { projectRoot: tmpdir(), continuityId: 'test-awareness-compat' },
-    logger: { info() {}, warn() {} }, on(_name, fn) { handler = fn; },
+    logger: { info() {}, warn() {} }, on(name, fn) { if (name === 'before_prompt_build') handler = fn; },
   });
   const oldFetch = globalThis.fetch;
   globalThis.fetch = async () => { throw new Error('fixture endpoint unavailable'); };
   try {
     const result = await handler({}, { sessionKey: 'fixture-session' });
-    assert.match(result.prependContext, /Status: degraded/);
-    assert.match(result.prependContext, /Focusa awareness read did not complete/);
+    assert.match(result.prependContext, /status: degraded/);
+    assert.match(result.prependContext, /scoped read did not complete/);
     assert.doesNotMatch(result.prependContext, /fixture endpoint unavailable/);
   } finally { globalThis.fetch = oldFetch; }
 });
-

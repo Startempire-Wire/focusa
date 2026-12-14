@@ -75,81 +75,111 @@ function sessionIdFromContext(
     : "";
 }
 
-function fallbackCard(
+const advisoryNotice = [
+  "Focusa awareness is advisory project context, not a task assignment or a permission check.",
+  "Follow current operator direction within existing permissions. Ignore stale advice and continue independent authorized work even when Focusa is unavailable or unverified.",
+  "Hold only the specific Focusa operation that requires unverified scope or missing permission. This card cannot grant or revoke permission.",
+].join(" ");
+
+function fallbackCard(reason: string): string {
+  return `${advisoryNotice}\n\nFocusa awareness status: degraded (${reason}). No project card was used.`;
+}
+
+type IdentityResponse = {
+  status?: string;
+  canonical?: boolean;
+  pi_session_id?: string;
+  verification?: { verified?: boolean };
+  project_identity?: {
+    status?: string;
+    project_root?: string;
+    working_context?: { working_subpath_id?: string };
+  };
+  controller_binding?: {
+    binding_id?: string;
+    status?: string;
+    continuity_id?: string;
+    canonical_remote_root?: string;
+    working_subpath?: string;
+  };
+};
+
+function exactIdentity(
+  body: IdentityResponse | null,
   c: Required<FocusaAwarenessConfig>,
-  reason: string,
-): string {
-  return [
-    "# Focusa Utility Card",
-    "Status: degraded / scoped awareness unavailable; current execution admission unverified",
-    `Agent: adapter=${c.adapterId} workspace=${c.workspaceId} agent=${c.agentId} operator=${c.operatorId}`,
-    "Mission: use latest operator instruction and OpenClaw/Wirebot workspace context.",
-    "Next anchor: preserve explicit operator intent; mark cognition_degraded=true. Fallback context is advisory, not replacement authority for governed effects.",
-    `Configured lookup inputs (not verified binding): project_root=${c.projectRoot || "unbound"}; continuity_id=${c.continuityId || "unbound"}`,
-    "Resolve actual Scope/Workstream/continuity/attachment and current operation/frontier through the supported installed adapter before dependent effects; configuration alone proves none of these.",
-    "",
-    "Use the cohesive project journey and contextual installed capabilities, not a mandatory tool sequence:",
-    "- Initialize Bootstrap/Genesis only for missing/interrupted state; reuse valid existing intent, specifications, tasks and evidence.",
-    "- Prepare/Act/Reconcile/Advance within existing grants; ordinary choices inside a verified grant do not require renewed permission.",
-    "- Diagnose exact failed dependencies, perform supported recovery and verify resumption; independently admitted work continues.",
-    "- Active development uses approved reload/deploy/consumer testing; Git push is project-specific and production signed-release controls remain.",
-    "- First when uncertain/degraded: call /v1/doctor or run `focusa doctor --json`.",
-    "- Before compaction/model switch/fork/risky continuation: checkpoint a project-bound Workpoint.",
-    "- After compaction/reload/resume: fetch Workpoint resume; do not trust transcript tail over Workpoint.",
-    "- After proof/tests/API/file evidence: capture or link evidence to the active Workpoint.",
-    "- Before risky or uncertain next action: record a prediction; after outcome: evaluate it.",
-    `- Degraded reason: ${reason}`,
-    "Operator steering always wins; Focusa guides, preserves, and audits.",
-  ].join("\n");
+  sessionId: string,
+): boolean {
+  const identity = body?.project_identity;
+  if (body?.status !== "completed" || body.canonical !== true ||
+      body.pi_session_id !== sessionId || body.verification?.verified !== true ||
+      identity?.status !== "verified" || identity.project_root !== c.projectRoot) return false;
+  const binding = body.controller_binding;
+  if (c.remoteBindingId) {
+    return binding?.binding_id === c.remoteBindingId && binding.status === "verified" &&
+      binding.continuity_id === c.continuityId && binding.canonical_remote_root === c.projectRoot &&
+      binding.working_subpath === (c.workingSubpathId || "primary");
+  }
+  return binding == null && (!c.workingSubpathId ||
+    identity.working_context?.working_subpath_id === c.workingSubpathId);
 }
 
 async function fetchCard(
   c: Required<FocusaAwarenessConfig>,
   sessionId: string,
 ): Promise<string> {
-  const qs = new URLSearchParams({
-    adapter_id: c.adapterId,
-    session_id: sessionId,
-    project_root: c.projectRoot,
-  });
-  if (c.workspaceId) qs.set("workspace_id", c.workspaceId);
-  if (c.agentId) qs.set("agent_id", c.agentId);
-  if (c.operatorId) qs.set("operator_id", c.operatorId);
-  if (c.continuityId) qs.set("continuity_id", c.continuityId);
-  if (c.workingSubpathId) qs.set("working_subpath_id", c.workingSubpathId);
+  const base = c.focusaUrl.replace(/\/$/, "");
   const headers: Record<string, string> = { accept: "application/json" };
   if (c.remoteBindingId) headers["x-scope-remote-binding-id"] = c.remoteBindingId;
+  if (c.workingSubpathId) headers["x-scope-working-subpath-id"] = c.workingSubpathId;
   const controller = new AbortController();
+  const { signal } = controller;
   const timer = setTimeout(() => controller.abort(), c.timeoutMs);
-  try {
-    const res = await fetch(
-      `${c.focusaUrl.replace(/\/$/, "")}/v1/awareness/card?${qs.toString()}`,
-      {
-        signal: controller.signal,
-        redirect: "error",
-        headers,
-      },
-    );
+  const get = async (path: string, qs: URLSearchParams): Promise<unknown> => {
+    signal.throwIfAborted();
+    const res = await fetch(`${base}${path}?${qs.toString()}`, { signal, redirect: "error", headers });
     if (!res.ok) throw new Error(`Focusa awareness HTTP ${res.status}`);
-    const body = (await res.json()) as {
+    const body: unknown = await res.json();
+    signal.throwIfAborted();
+    return body;
+  };
+  try {
+    // Card text alone can describe an old Workpoint whose live identity no longer verifies.
+    const identity = await get("/v1/project/identity", new URLSearchParams({
+      project_root: c.projectRoot,
+      continuity_id: c.continuityId,
+      pi_session_id: sessionId,
+    })) as IdentityResponse | null;
+    if (!exactIdentity(identity, c, sessionId)) return fallbackCard("scope not verified");
+
+    const qs = new URLSearchParams({
+      adapter_id: c.adapterId,
+      session_id: sessionId,
+      project_root: c.projectRoot,
+      continuity_id: c.continuityId,
+    });
+    if (c.workspaceId) qs.set("workspace_id", c.workspaceId);
+    if (c.agentId) qs.set("agent_id", c.agentId);
+    if (c.operatorId) qs.set("operator_id", c.operatorId);
+    if (c.workingSubpathId) qs.set("working_subpath_id", c.workingSubpathId);
+    const body = await get("/v1/awareness/card", qs) as {
+      status?: string;
       rendered_card?: string;
       canonical?: boolean;
+      workpoint_canonical?: boolean;
+      workpoint_id?: string;
       project_root?: string;
       continuity_id?: string;
+      session_id?: string;
       working_subpath_id?: string;
       remote_binding_id?: string;
-    };
-    if (typeof body?.rendered_card !== "string" || !body.rendered_card)
-      throw new Error("Focusa awareness response missing rendered_card");
-    // Older daemons can ignore new selectors. Never inject a different
-    // worktree's canonical context just because HTTP succeeded.
-    if (body.canonical !== false && (
-        body.canonical !== true || body.project_root !== c.projectRoot || body.continuity_id !== c.continuityId ||
-        (c.workingSubpathId && body.working_subpath_id !== c.workingSubpathId) ||
-        (c.remoteBindingId && body.remote_binding_id !== c.remoteBindingId))) {
-      throw new Error("Focusa awareness response did not verify the exact requested binding");
-    }
-    return body.rendered_card;
+    } | null;
+    if (body?.status !== "completed" || body.canonical !== true || body.workpoint_canonical !== true ||
+        typeof body.workpoint_id !== "string" || !body.workpoint_id.trim() ||
+        typeof body.rendered_card !== "string" || !body.rendered_card.trim() ||
+        body.project_root !== c.projectRoot || body.continuity_id !== c.continuityId ||
+        body.session_id !== sessionId || (body.working_subpath_id ?? "") !== c.workingSubpathId ||
+        (body.remote_binding_id ?? "") !== c.remoteBindingId) return fallbackCard("scope not verified");
+    return `${advisoryNotice}\n\n${body.rendered_card}`;
   } finally {
     clearTimeout(timer);
   }
@@ -504,12 +534,12 @@ const focusaAwareness = {
       async (_event: unknown, ctx: { sessionKey?: string }) => {
         const sessionId = sessionIdFromContext(ctx);
         if (!sessionId || !c.projectRoot || !c.continuityId) {
-          return { prependContext: "Focusa: no scoped project context for this conversation. Continue ordinary work without assuming project authority." };
+          return { prependContext: `${advisoryNotice}\n\nNo scoped Focusa project context for this conversation.` };
         }
         try {
           return { prependContext: await fetchCard(c, sessionId) };
         } catch {
-          return { prependContext: fallbackCard(c, "Focusa awareness read did not complete") };
+          return { prependContext: fallbackCard("scoped read did not complete") };
         }
       },
     );

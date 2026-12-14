@@ -279,10 +279,15 @@ test('root-only awareness also refuses foreign and unqualified canonical replies
   plugin.register({ pluginConfig: { projectRoot: scope.project_root, continuityId: scope.continuity_id },
     logger: { info() {}, warn() {} }, on(name, handler) { if (name === 'before_prompt_build') hook = handler; } });
   let body = { rendered_card: 'foreign private mission', canonical: true, project_root: OTHER_ROOT, continuity_id: scope.continuity_id };
-  t.mock.method(globalThis, 'fetch', async () => success(body));
+  t.mock.method(globalThis, 'fetch', async raw => success(new URL(raw).pathname.endsWith('/identity')
+    ? { status: 'completed', canonical: true, pi_session_id: 'real', verification: { verified: true },
+        project_identity: { status: 'verified', project_root: scope.project_root } }
+    : body));
   assert.doesNotMatch((await hook({}, { sessionKey: 'real' })).prependContext, /foreign private mission/);
   body = { rendered_card: 'unqualified mission' };
   assert.doesNotMatch((await hook({}, { sessionKey: 'real' })).prependContext, /unqualified mission/);
   body = { rendered_card: 'explicit advisory fallback', canonical: false };
-  assert.equal((await hook({}, { sessionKey: 'real' })).prependContext, body.rendered_card);
+  const degraded = (await hook({}, { sessionKey: 'real' })).prependContext;
+  assert.doesNotMatch(degraded, /explicit advisory fallback/);
+  assert.match(degraded, /scope not verified/);
 });
