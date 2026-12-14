@@ -2,8 +2,8 @@
   "id": "focusa-awareness",
   "kind": "extension",
   "name": "Focusa Awareness",
-  "description": "Provides Focusa advisory context and read-only capability discovery.",
-  "contracts": { "tools": ["focusa_capabilities", "focusa_reflex_primitives"] },
+  "description": "Provides Focusa context, capability discovery, exact scoped Workpoint resume, and bounded metacognition retrieval.",
+  "contracts": { "tools": ["focusa_capabilities", "focusa_reflex_primitives", "focusa_workpoint_resume", "focusa_metacog_retrieve"] },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
@@ -14,7 +14,7 @@
       "agentId": { "type": "string" },
       "operatorId": { "type": "string" },
       "projectRoot": { "type": "string", "description": "Project root lookup input; not proof of attachment or execution authority." },
-      "continuityId": { "type": "string", "default": "", "description": "Stable logical workstream id passed through as continuity_id; required for canonical Workpoint binding." },
+      "continuityId": { "type": "string", "default": "", "description": "Stable continuity selector passed through as continuity_id; actual Workstream and attachment verification remain server-owned." },
       "workingSubpathId": { "type": "string", "description": "Exact working subpath selector; omit for the primary checkout." },
       "remoteBindingId": { "type": "string", "description": "Optional controller-enrolled remote binding selector. This is not a credential or a grant." },
       "timeoutMs": { "type": "number", "default": 1500 },
@@ -22,3 +22,4 @@
     }
   }
 }
+

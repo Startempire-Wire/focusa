@@ -20,15 +20,15 @@ for (const needle of [
   'workspace_id',
   'agent_id',
   'operator_id',
-  'cognition_degraded=true',
-  'Operator steering always wins',
+  '/v1/project/identity',
+  'workpoint_canonical',
   'prependContext',
 ]) {
   must(`source contains ${needle}`, source.includes(needle));
 }
 
-must('native before_agent_start hook', /\bapi\.on\s*\(\s*["']before_agent_start["']/.test(source));
-for (const needle of ['current execution admission unverified', 'Configured lookup inputs (not verified binding)', 'Fallback context is advisory', 'independently admitted work continues']) {
+must('native before_prompt_build hook', /\bapi\.on\s*\(\s*["']before_prompt_build["']/.test(source));
+for (const needle of ['not a task assignment or a permission check', 'No project card was used', 'continue independent authorized work', 'cannot grant or revoke permission']) {
   must(`degraded authority boundary: ${needle}`, source.includes(needle));
 }
 
@@ -38,4 +38,4 @@ if (failures.length) {
   process.exit(1);
 }
 console.log('OpenClaw Focusa awareness plugin validation: passed');
-console.log('plugin=apps/focusa-awareness route=/v1/awareness/card hook=before_agent_start');
+console.log('plugin=apps/focusa-awareness route=/v1/awareness/card hook=before_prompt_build');
