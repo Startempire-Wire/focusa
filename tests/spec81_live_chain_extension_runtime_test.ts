@@ -111,7 +111,9 @@ async function main() {
       observed_metrics: ["spec81_metric_gain"],
     }),
   );
-  assert.equal(evaluate.details.response?.promote_learning, true, "evaluate should promote with observed metric");
+  assert.equal(evaluate.details.response?.result, "inconclusive");
+  assert.equal(evaluate.details.response?.promote_learning, false, "observations are not verified outcomes");
+  assert.deepEqual(evaluate.details.response?.delta_scorecard?.metrics_observed, ["spec81_metric_gain"]);
 
   console.log(
     JSON.stringify(

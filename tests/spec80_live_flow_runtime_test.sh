@@ -99,7 +99,7 @@ adj_id=$(echo "$adjust_json" | jq -r '.adjustment_id')
 mapfile -t out < <(post_json "/metacognition/evaluate" "{\"adjustment_id\":\"$adj_id\",\"observed_metrics\":[\"failed_turn_ratio\"]}")
 [[ "${out[0]}" == "200" ]] || { echo "✗ FAIL: metacog evaluate http ${out[0]}"; exit 1; }
 eval_json="${out[1]}"
-assert_jq "$eval_json" '(.evaluation_id|type=="string") and (.promote_learning==true)' "metacog evaluate envelope"
+assert_jq "$eval_json" '(.evaluation_id|type=="string") and (.result=="inconclusive") and (.promote_learning==false) and (.promoted_capture_id==null) and (.follow_up_prediction==null) and (.delta_scorecard.metrics_observed==["failed_turn_ratio"])' "metacog evaluate envelope"
 
 # negative: adjust unknown reflection
 mapfile -t out < <(post_json "/metacognition/adjust" '{"reflection_id":"refl-missing","selected_updates":[]}')

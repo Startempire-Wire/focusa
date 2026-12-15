@@ -7,11 +7,12 @@
 //! - POST /v1/metacognition/adjust
 //! - POST /v1/metacognition/evaluate
 
+mod observations;
+
 use crate::routes::bounded::{
     budgeted_default_limit, budgeted_hard_limit, budgeted_requested_limit,
 };
 use crate::routes::permissions::{forbid, permission_context};
-use crate::routes::predictions::append_prediction_record_scoped;
 use crate::scope::ScopeContext;
 use crate::server::AppState;
 use axum::extract::{Path as AxumPath, Query, State};
@@ -21,7 +22,6 @@ use axum::{
     routing::{get, post},
 };
 use chrono::Utc;
-use focusa_core::prediction::{PredictionOntologyContext, PredictionValue};
 use focusa_core::scoped_state::{ScopeRef, WorkstreamKey};
 use focusa_core::types::TrajectoryLadderContext;
 use serde::{Deserialize, Serialize};
@@ -469,31 +469,6 @@ fn reflection_exists_on_disk(state: &AppState, scope: &WorkstreamKey, reflection
     metacog_record_path(state, scope, "reflections", reflection_id).exists()
 }
 
-fn load_reflection_record(
-    state: &AppState,
-    scope: &WorkstreamKey,
-    reflection_id: &str,
-) -> Option<ReflectionRecord> {
-    let in_mem = state
-        .metacog_by_scope
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(scope)
-        .and_then(|store| {
-            store
-                .reflections
-                .iter()
-                .find(|rec| rec.reflection_id == reflection_id)
-                .cloned()
-        });
-    in_mem.or_else(|| {
-        let path = metacog_record_path(state, scope, "reflections", reflection_id);
-        fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<ReflectionRecord>(&bytes).ok())
-    })
-}
-
 fn load_evaluation_records_from_disk(
     state: &AppState,
     scope: &WorkstreamKey,
@@ -541,16 +516,6 @@ fn load_adjustment_record(
             .ok()
             .and_then(|bytes| serde_json::from_slice::<AdjustmentRecord>(&bytes).ok())
     })
-}
-
-fn promotion_score(observed_metrics: &[String], selected_updates: &[String]) -> f64 {
-    let metric_score = (observed_metrics.len() as f64 * 0.25).min(0.75);
-    let update_score = if selected_updates.is_empty() {
-        0.0
-    } else {
-        0.25
-    };
-    (metric_score + update_score).clamp(0.0, 1.0)
 }
 
 fn token_enabled(state: &AppState) -> bool {
@@ -1155,7 +1120,9 @@ async fn evaluate(
         .require_workstream_key()
         .map_err(scope_required_response)?;
 
-    let adjustment = load_adjustment_record(&state, &scope, &body.adjustment_id);
+    let adjustment = load_adjustment_record(&state, &scope, &body.adjustment_id).filter(|rec| {
+        rec.adjustment_id == body.adjustment_id && rec.scope.as_ref() == Some(&scope)
+    });
     let Some(adjustment) = adjustment else {
         return Err((
             StatusCode::NOT_FOUND,
@@ -1167,9 +1134,9 @@ async fn evaluate(
             })),
         ));
     };
-    let reflection = load_reflection_record(&state, &scope, &adjustment.reflection_id);
-    let score = promotion_score(&body.observed_metrics, &adjustment.selected_updates);
-    let promote = score >= 0.5;
+    // The v1 request supplies observations, not a verified outcome. Never
+    // create a retrieval entry or a prediction from this evaluation path.
+    let assessment = observations::assess(&body.observed_metrics);
     let now = Utc::now();
     let evaluation_id = format!("eval-{}", now.timestamp_nanos_opt().unwrap_or_default());
     let storage_path = metacog_record_path(&state, &scope, "evaluations", &evaluation_id)
@@ -1180,8 +1147,8 @@ async fn evaluate(
         evaluation_id: evaluation_id.clone(),
         adjustment_id: body.adjustment_id,
         observed_metrics: body.observed_metrics,
-        result: if promote { "improved" } else { "inconclusive" }.to_string(),
-        promote_learning: promote,
+        result: assessment.result.to_string(),
+        promote_learning: assessment.promote_learning,
         created_at: now,
         storage_path: storage_path.clone(),
         trajectory: trajectory.clone(),
@@ -1192,100 +1159,15 @@ async fn evaluate(
         &json!(rec),
     );
 
-    let promoted_capture = if rec.promote_learning {
-        let capture_id = format!("promoted-{}", now.timestamp_nanos_opt().unwrap_or_default());
-        let capture_storage_path = metacog_record_path(&state, &scope, "captures", &capture_id)
-            .display()
-            .to_string();
-        let capture = CaptureRecord {
-            capture_id: capture_id.clone(),
-            created_at: now,
-            kind: "promoted_learning".to_string(),
-            content: format!(
-                "Promoted adjustment {}. Selected updates: {}. Observed metrics: {}. Reflection hypotheses: {}",
-                rec.adjustment_id,
-                adjustment.selected_updates.join("; "),
-                rec.observed_metrics.join(", "),
-                reflection
-                    .as_ref()
-                    .map(|r| r.hypotheses.join("; "))
-                    .unwrap_or_default()
-            ),
-            rationale: Some(format!(
-                "Evaluation {} marked result={} with promotion_score={:.2}; promoted learning is now retrievable.",
-                rec.evaluation_id, rec.result, score
-            )),
-            confidence: Some(score),
-            strategy_class: Some("metacognition_evaluation".to_string()),
-            storage_path: capture_storage_path,
-            trajectory: trajectory.clone(),
-            scope: adjustment.scope.clone(),
-        };
-        persist_json_record(
-            &metacog_record_path(&state, &scope, "captures", &capture_id),
-            &json!(capture),
-        );
-        let index_entry = capture_index_entry(&capture);
-        append_capture_index_entry(&state, &scope, &index_entry);
-        Some((capture, index_entry))
-    } else {
-        None
-    };
-
     {
         let mut stores = state
             .metacog_by_scope
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let s = stores.entry(scope.clone()).or_default();
+        let s = stores.entry(scope).or_default();
         s.evaluations.push(rec.clone());
-        if let Some((capture, index_entry)) = promoted_capture.clone() {
-            s.captures.push(capture);
-            s.capture_hot_index.push(index_entry);
-        }
         prune_metacog_store(s, now, metacog_store_config(&state.config));
     }
-
-    let promoted_capture_id = promoted_capture
-        .as_ref()
-        .map(|(capture, _)| capture.capture_id.clone());
-
-    let follow_up_prediction = if rec.promote_learning {
-        if let Some(scope) = rec.scope.clone() {
-            append_prediction_record_scoped(
-                &state,
-                scope,
-                PredictionValue {
-                    prediction_type: "metacog_learning_transfer".into(),
-                    context_refs: vec![rec.evaluation_id.clone(), rec.adjustment_id.clone()],
-                    ontology_context: PredictionOntologyContext {
-                        object_refs: vec!["MetacognitionEvaluation".into(), "PredictionMetacogFlywheel".into()],
-                        action_refs: vec!["evaluate_outcome".into(), "promote_learning".into(), "record_next_prediction".into()],
-                        tool_refs: vec!["focusa_metacog_evaluate_outcome".into(), "focusa_predict_record".into()],
-                        evidence_refs: vec![storage_path.clone()],
-                        relation_refs: vec!["evaluation_promotes_capture".into(), "capture_informs_prediction".into()],
-                    },
-                    predicted_outcome: "promoted learning improves the next similar action".into(),
-                    confidence: score,
-                    recommended_action: "retrieve promoted metacognition before the next similar decision and record the next prediction".into(),
-                    why: "A scoped metacognition evaluation promoted a bounded learning signal.".into(),
-                    trajectory: trajectory.clone(),
-                    actual_outcome: None,
-                    evaluated_at: None,
-                    score: None,
-                    learning_signal_ref: promoted_capture_id.clone(),
-                    outcome_capture: None,
-                },
-            )
-            .await
-            .ok()
-            .map(|record| json!({"record_id": record.record_id, "scope": record.scope}))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
 
     Ok(Json(with_human_readable(
         json!({
@@ -1294,23 +1176,21 @@ async fn evaluate(
             "delta_scorecard": {
                 "metrics_observed": rec.observed_metrics,
                 "selected_updates": adjustment.selected_updates,
-                "promotion_score": score,
-                "threshold": 0.5,
+                "distinct_nonblank_observations": assessment.distinct_nonblank,
+                "promotion_score": null,
+                "threshold": null,
             },
             "result": rec.result,
             "promote_learning": rec.promote_learning,
-            "promoted_capture_id": promoted_capture_id,
-            "follow_up_prediction": follow_up_prediction,
-            "flywheel": {"metacog_to_prediction": follow_up_prediction.is_some(), "next_tools": ["focusa_predict_recent", "focusa_predict_evaluate", "focusa_metacog_retrieve"]},
+            "promotion_reason": assessment.reason,
+            "promoted_capture_id": null,
+            "follow_up_prediction": null,
+            "flywheel": {"metacog_to_prediction": false, "next_tools": []},
             "storage_path": storage_path,
             "trajectory": trajectory,
-            "next_step_hint": if rec.promote_learning { "promoted learning was written back into metacognition retrieval memory and a follow-up prediction was recorded" } else { "collect observed_metrics before promoting this learning signal" }
+            "next_step_hint": "Independently verify the effect against a matched baseline and observation window. Narrative observations cannot authorize promotion."
         }),
-        if rec.promote_learning {
-            "Metacognition evaluation passed and learning was promoted. Next: evaluate the follow-up prediction."
-        } else {
-            "Metacognition evaluation completed without promotion. Next: collect stronger observed metrics."
-        },
+        "Metacognition evaluation is inconclusive. No learning was promoted and no prediction was created.",
     )))
 }
 
@@ -1725,6 +1605,124 @@ mod tests {
             trajectory: None,
             scope: None,
         }
+    }
+
+    #[tokio::test]
+    async fn evaluate_records_observations_without_promotion_or_prediction() {
+        let (state, _db) = crate::routes::turn::tests::setup_state(None).await;
+        let context = ScopeContext {
+            project_root: Some(state.config.data_dir.clone()),
+            continuity_id: Some("evaluation-test".into()),
+            ..ScopeContext::default()
+        };
+        let key = context.require_workstream_key().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-focusa-permissions",
+            "metacognition:write".parse().unwrap(),
+        );
+
+        let mut adj = adjustment("adj-1", Utc::now());
+        adj.selected_updates = vec!["retry less".into()];
+        adj.scope = Some(key.clone());
+        let path = metacog_record_path(&state, &key, "adjustments", &adj.adjustment_id);
+        persist_json_record(&path, &json!(adj));
+
+        let mut legacy = evaluation("eval-old", Utc::now());
+        legacy.scope = Some(key.clone());
+        let old_path = metacog_record_path(&state, &key, "evaluations", &legacy.evaluation_id);
+        persist_json_record(&old_path, &json!(legacy));
+        let before = fs::read(&old_path).unwrap();
+        for metrics in [
+            json!([]),
+            json!(["", " "]),
+            json!(["regressed"]),
+            json!(["errors up", "latency up"]),
+            json!(["errors down", "latency down"]),
+            json!(["same", "same"]),
+            json!(["same", "same"]),
+            json!(["up", "down", "expired", "foreign scope"]),
+        ] {
+            // Extra self-attested fields cannot convert v1 into an outcome verifier.
+            let body = serde_json::from_value(json!({
+                "adjustment_id": adj.adjustment_id,
+                "observed_metrics": metrics,
+                "verified": true, "promote_learning": true,
+                "typed_metrics": [{"baseline": 1, "value": 2}],
+            }))
+            .unwrap();
+            let Json(response) = evaluate(
+                State(state.clone()),
+                context.clone(),
+                headers.clone(),
+                Json(body),
+            )
+            .await
+            .unwrap();
+            assert_eq!(response["result"], "inconclusive");
+            assert_eq!(response["promote_learning"], false);
+            assert_eq!(
+                response["delta_scorecard"].get("promotion_score"),
+                Some(&Value::Null)
+            );
+            assert_eq!(
+                response["delta_scorecard"].get("threshold"),
+                Some(&Value::Null)
+            );
+            assert_eq!(response["delta_scorecard"]["metrics_observed"], metrics);
+            assert_eq!(
+                response["delta_scorecard"]["selected_updates"],
+                json!(adj.selected_updates)
+            );
+            assert_eq!(response.get("promoted_capture_id"), Some(&Value::Null));
+            assert_eq!(response.get("follow_up_prediction"), Some(&Value::Null));
+            assert_eq!(response["flywheel"]["metacog_to_prediction"], false);
+
+            let records = load_evaluation_records_from_disk(&state, &key);
+            let rec = records
+                .iter()
+                .find(|r| response["evaluation_id"] == r.evaluation_id)
+                .unwrap();
+            assert_eq!(json!(rec.observed_metrics), metrics);
+            assert_eq!(rec.scope.as_ref(), Some(&key));
+            assert_eq!(rec.result, "inconclusive");
+            assert!(!rec.promote_learning);
+        }
+        assert_eq!(fs::read(&old_path).unwrap(), before);
+        assert!(!metacog_capture_index_path(&state, &key).exists());
+        assert!(!metacog_category_dir(&state, &key, "captures").exists());
+        assert!(
+            state
+                .prediction_store
+                .recent(&key, 1)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        {
+            let stores = state.metacog_by_scope.lock().unwrap();
+            assert!(stores[&key].captures.is_empty());
+            assert!(stores[&key].capture_hot_index.is_empty());
+        }
+
+        // The containing directory alone does not prove the stored adjustment's scope.
+        adj.scope = Some(
+            ScopeContext {
+                continuity_id: Some("different".into()),
+                ..context.clone()
+            }
+            .require_workstream_key()
+            .unwrap(),
+        );
+        persist_json_record(&path, &json!(adj));
+        let body = EvaluateBody {
+            adjustment_id: adj.adjustment_id,
+            observed_metrics: vec![],
+        };
+        let err = evaluate(State(state), context, headers, Json(body))
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, StatusCode::NOT_FOUND);
     }
 
     #[test]
