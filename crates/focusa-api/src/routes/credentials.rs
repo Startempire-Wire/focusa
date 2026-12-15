@@ -11,6 +11,7 @@ use focusa_core::credential_authority::{
 use serde_json::{Value, json};
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VerifyBody {
     requirement: CredentialRequirement,
     #[serde(default)]
@@ -24,6 +25,7 @@ fn default_now() -> String {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GrantStateBody {
     grant: CredentialUseGrant,
     #[serde(default = "default_now")]
@@ -171,7 +173,31 @@ mod tests {
             "use_count_used": 0
         });
         fixture["grants"] = json!([grant.clone()]);
+        let mut too_short = fixture.clone();
+        too_short["requirement"]["validity_minimum_seconds"] = json!(86_401);
+        let mut malformed = grant.clone();
+        malformed["expires_at"] = json!("tomorrow");
+        let mut invalid_fixture = fixture.clone();
+        invalid_fixture["grants"] = json!([malformed]);
         for (path, input, field, expected) in [
+            (
+                "/v1/credentials/verify-requirement",
+                too_short,
+                "satisfied",
+                json!(false),
+            ),
+            (
+                "/v1/credentials/verify-requirement",
+                invalid_fixture,
+                "satisfied",
+                json!(false),
+            ),
+            (
+                "/v1/credentials/grant-status",
+                json!({"grant": malformed, "now": fixture["now"]}),
+                "state",
+                json!("invalid"),
+            ),
             (
                 "/v1/credentials/verify-requirement",
                 fixture.clone(),
