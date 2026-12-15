@@ -26,7 +26,7 @@ LOOP_JSON=$(run_json metacognition loop run \
   --turn-range '1-3' \
   --failure-class retry_drift \
   --observed-metric latency_drop)
-if echo "$LOOP_JSON" | jq -e '.status == "ok" and .workflow == "metacognition_loop_run" and (.evaluate.promote_learning == true)' >/dev/null 2>&1; then
+if echo "$LOOP_JSON" | jq -e '.status == "ok" and .workflow == "metacognition_loop_run" and (.evaluate.result == "inconclusive") and (.evaluate.promote_learning == false)' >/dev/null 2>&1; then
   log_pass "loop run JSON workflow succeeds"
 else
   log_fail "loop run JSON workflow failed"
@@ -59,7 +59,7 @@ fi
 REFLECT_JSON=$(run_json metacognition reflect --turn-range '2-4')
 REFL_ID=$(echo "$REFLECT_JSON" | jq -r '.reflection_id')
 PROMOTE_JSON=$(run_json metacognition promote --reflection-id "$REFL_ID" --observed-metric stability_gain)
-if echo "$PROMOTE_JSON" | jq -e '.status == "ok" and .workflow == "metacognition_promote" and (.decision == "promote" or .decision == "hold")' >/dev/null 2>&1; then
+if echo "$PROMOTE_JSON" | jq -e '.status == "ok" and .workflow == "metacognition_promote" and (.decision == "hold") and (.evaluation.promote_learning == false)' >/dev/null 2>&1; then
   log_pass "promote JSON workflow succeeds"
 else
   log_fail "promote JSON workflow failed"

@@ -303,6 +303,16 @@ All tools must provide stable JSON input/output, explicit error codes, and liste
 | `focusa_metacog_plan_adjust` | `reflection_id`, `selected_updates[]` | `{ adjustment_id, next_step_policy, expected_deltas }` | `ADJUST_POLICY_CONFLICT` | 11,9,5 |
 | `focusa_metacog_evaluate_outcome` | `adjustment_id`, `observed_metrics` | `{ evaluation_id, delta_scorecard, promote_learning:true|false }` | `EVAL_INPUT_INVALID` | 12,6,7,11 |
 
+**Evaluation v1 (#765).** The scoped route accepts narrative strings only.
+It retains them as observations and reports the number of distinct nonblank
+strings after trimming. That count is not a sample size or a score. This input
+always yields `result: inconclusive`, `promote_learning: false`, no promoted
+capture and no new prediction. The legacy score and threshold fields are null;
+use the decision fields, not numeric coercion. Existing history is not rewritten.
+A positive outcome requires a separate independently verified, scoped measurement
+matching the adjustment, revision, metric, window, baseline and direction under
+SPEC138. This request does not provide that authority.
+
 ---
 
 ## 15) Appendix B — Endpoint + CLI binding matrix (with code-reality status)
