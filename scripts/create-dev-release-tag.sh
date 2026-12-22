@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # Create the next unique Focusa dev release tag and stamp menubar metadata.
 #
-# Default dry-run:
+# Default local preparation (stamps, commits and creates a local tag; does not push):
 #   scripts/create-dev-release-tag.sh
+# Preview (validates, then restores release-stamped source files; no commit/tag/push):
+#   scripts/create-dev-release-tag.sh --dry-run
+# Select the dev channel explicitly, then push main/tag and wait for workflows:
+#   scripts/create-dev-release-tag.sh --tag v0.9.220-dev --push
 # Push release tag + main and wait for GitHub CI/Release/Deploy workflows:
 #   scripts/create-dev-release-tag.sh --push
 # Nonwaiting preparation/finalization (stable still requires exact-source CI):
