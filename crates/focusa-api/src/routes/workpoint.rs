@@ -23,9 +23,9 @@ use focusa_core::reducer;
 use focusa_core::scope_safety::classify_project_root_option;
 use focusa_core::types::{
     Action, EventLogEntry, FocusaEvent, FocusaSessionIdentity, SignalOrigin,
-    WorkpointActionIntentRecord, WorkpointCheckpointReason, WorkpointConfidence,
-    WorkpointDriftSeverity, WorkpointLifecycleStage, WorkpointRecord, WorkpointStatus,
-    WorkpointVerificationRecord,
+    WorkpointActionIntentRecord, WorkpointBlockerRecord, WorkpointCheckpointReason,
+    WorkpointConfidence, WorkpointDriftSeverity, WorkpointLifecycleStage, WorkpointRecord,
+    WorkpointStatus, WorkpointVerificationRecord,
 };
 use focusa_core::working_subpath::resolve_git_working_context;
 use serde::Deserialize;
@@ -35,6 +35,33 @@ use std::sync::Arc;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::time::{Duration, sleep};
 use uuid::Uuid;
+
+/// Accept both blocker shapes over the wire: plain reason strings from the
+/// Pi/MCP tool surface and full blocker records from REST/native producers.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum CheckpointBlockersInput {
+    Records(Vec<WorkpointBlockerRecord>),
+    Reasons(Vec<String>),
+}
+
+impl CheckpointBlockersInput {
+    fn into_records(self) -> Vec<WorkpointBlockerRecord> {
+        match self {
+            Self::Records(records) => records,
+            Self::Reasons(reasons) => reasons
+                .into_iter()
+                .filter(|reason| !reason.trim().is_empty())
+                .map(|reason| WorkpointBlockerRecord {
+                    reason,
+                    severity: Some("medium".to_string()),
+                    target_ref: None,
+                    status: Some("open".to_string()),
+                })
+                .collect(),
+        }
+    }
+}
 
 #[derive(Debug, Deserialize, Default)]
 pub struct WorkpointCheckpointRequest {
@@ -54,6 +81,19 @@ pub struct WorkpointCheckpointRequest {
     pub action_intent: Option<WorkpointActionIntentRecord>,
     pub verification_records: Option<Vec<WorkpointVerificationRecord>>,
     pub next_slice: Option<String>,
+    /// Flat tool-surface action fields exposed by the Pi extension and MCP
+    /// checkpoint tools. Canonical storage is `action_intent` and `next_slice`;
+    /// `normalize_checkpoint_tool_surface_fields` bridges the shapes so one
+    /// contract serves native, MCP, REST, and CLI producers. Nested request
+    /// values always win; flat values only fill gaps.
+    #[serde(alias = "action_type")]
+    pub current_action: Option<String>,
+    pub lifecycle_stage: Option<String>,
+    pub lifecycle_transition_reason: Option<String>,
+    pub lifecycle_transition_evidence_refs: Option<Vec<String>>,
+    pub next_action: Option<String>,
+    pub target_objects: Option<Vec<String>>,
+    pub blockers: Option<CheckpointBlockersInput>,
     pub source_turn_id: Option<String>,
     pub promote: Option<bool>,
     pub idempotency_key: Option<String>,
@@ -2408,6 +2448,91 @@ async fn rollover_target_materialize(
     })))
 }
 
+/// Bridge the flat Pi/MCP tool-surface checkpoint shape to the canonical nested
+/// request fields. Tool producers expose `current_action`, `lifecycle_stage`,
+/// and `next_action`; canonical records store `action_intent` and `next_slice`.
+/// Nested request values always win; flat values only fill gaps, so REST/CLI
+/// producers keep exact authority and tool-surface checkpoints can promote.
+fn normalize_checkpoint_tool_surface_fields(req: &mut WorkpointCheckpointRequest) {
+    if req
+        .next_slice
+        .as_deref()
+        .is_none_or(|text| text.trim().is_empty())
+        && req
+            .next_action
+            .as_deref()
+            .is_some_and(|text| !text.trim().is_empty())
+    {
+        req.next_slice = req.next_action.take();
+    }
+    if req
+        .active_object_refs
+        .as_ref()
+        .is_none_or(|refs| refs.is_empty())
+        && req
+            .target_objects
+            .as_ref()
+            .is_some_and(|objects| !objects.is_empty())
+    {
+        req.active_object_refs = req.target_objects.take();
+    }
+    let had_action_intent = req.action_intent.is_some();
+    let mut intent = req.action_intent.take().unwrap_or_default();
+    let mut contributed = false;
+    if intent.action_type.trim().is_empty()
+        && req
+            .current_action
+            .as_deref()
+            .is_some_and(|action| !action.trim().is_empty())
+    {
+        intent.action_type = req.current_action.take().unwrap_or_default();
+        contributed = true;
+    }
+    if intent.lifecycle_stage == WorkpointLifecycleStage::Unknown {
+        if let Some(stage) = req
+            .lifecycle_stage
+            .as_deref()
+            .map(str::trim)
+            .filter(|stage| !stage.is_empty())
+            .and_then(|stage| {
+                // The flat field arrives as a bare string, not JSON text; parse
+                // it as a JSON string value so the snake_case enum contract applies.
+                serde_json::from_value::<WorkpointLifecycleStage>(serde_json::Value::String(
+                    stage.to_string(),
+                ))
+                .ok()
+            })
+        {
+            intent.lifecycle_stage = stage;
+            contributed = true;
+        }
+    }
+    if intent.lifecycle_transition_reason.is_none()
+        && req
+            .lifecycle_transition_reason
+            .as_deref()
+            .is_some_and(|reason| !reason.trim().is_empty())
+    {
+        intent.lifecycle_transition_reason = req.lifecycle_transition_reason.take();
+        contributed = true;
+    }
+    if intent.lifecycle_transition_evidence_refs.is_empty()
+        && req
+            .lifecycle_transition_evidence_refs
+            .as_ref()
+            .is_some_and(|refs| !refs.is_empty())
+    {
+        intent.lifecycle_transition_evidence_refs = req
+            .lifecycle_transition_evidence_refs
+            .take()
+            .unwrap_or_default();
+        contributed = true;
+    }
+    if contributed || had_action_intent {
+        req.action_intent = Some(intent);
+    }
+}
+
 // BAD-005 fix: Field-level validation with detailed errors
 // Returns Err with field-level validation_errors if request is malformed
 fn validate_workpoint_checkpoint_request(
@@ -2711,6 +2836,9 @@ async fn checkpoint(
         }
         req.continuity_id = Some(scope_continuity.to_string());
     }
+    // Tool-surface adapter: bridge flat Pi/MCP action fields to the canonical
+    // nested shape before validation, preview, idempotency, and promotion.
+    normalize_checkpoint_tool_surface_fields(&mut req);
     // BAD-005 fix: Run field-level validation before legacy checks
     validate_workpoint_checkpoint_request(&req)?;
     if req.mission.as_deref().unwrap_or("").trim().is_empty()
@@ -2959,6 +3087,10 @@ async fn checkpoint(
         active_object_refs: req.active_object_refs.unwrap_or_default(),
         action_intent: req.action_intent,
         verification_records: req.verification_records.unwrap_or_default(),
+        blockers: req
+            .blockers
+            .map(|input| input.into_records())
+            .unwrap_or_default(),
         next_slice: req.next_slice,
         source_turn_id: req.source_turn_id,
         idempotency_key: req.idempotency_key,
@@ -4610,6 +4742,112 @@ mod tests {
     include!("workpoint_unbound_checkpoint_tests.rs");
     include!("workpoint_workstream_acceptance_tests.rs");
     include!("workpoint_promotion_shape_tests.rs");
+
+    #[test]
+    fn tool_surface_flat_fields_map_to_canonical_nested_shape() {
+        let mut req = serde_json::from_value::<WorkpointCheckpointRequest>(json!({
+            "mission": "Make the tool gate advisory-first",
+            "current_action": "fix_tool_gate",
+            "lifecycle_stage": "implement",
+            "lifecycle_transition_reason": "The gate must warn, not veto",
+            "lifecycle_transition_evidence_refs": ["evidence:operator-doctrine"],
+            "next_action": "Convert the ad hoc strict override to advisory",
+            "target_objects": ["apps/pi-extension/src/turns.ts"]
+        }))
+        .unwrap();
+        assert!(req.action_intent.is_none());
+        normalize_checkpoint_tool_surface_fields(&mut req);
+        let intent = req
+            .action_intent
+            .expect("flat action fields must populate action_intent");
+        assert_eq!(intent.action_type, "fix_tool_gate");
+        assert_eq!(intent.lifecycle_stage, WorkpointLifecycleStage::Implement);
+        assert_eq!(
+            intent.lifecycle_transition_reason.as_deref(),
+            Some("The gate must warn, not veto")
+        );
+        assert_eq!(
+            intent.lifecycle_transition_evidence_refs,
+            vec!["evidence:operator-doctrine".to_string()]
+        );
+        assert_eq!(
+            req.next_slice.as_deref(),
+            Some("Convert the ad hoc strict override to advisory")
+        );
+        assert_eq!(
+            req.active_object_refs,
+            Some(vec!["apps/pi-extension/src/turns.ts".to_string()])
+        );
+    }
+
+    #[test]
+    fn nested_checkpoint_values_win_over_flat_tool_surface_fields() {
+        let mut req = serde_json::from_value::<WorkpointCheckpointRequest>(json!({
+            "mission": "Preserve canonical authority",
+            "action_intent": {"action_type": "canonical_action", "lifecycle_stage": "plan", "status": "ready"},
+            "current_action": "flat_action",
+            "lifecycle_stage": "implement",
+            "next_slice": "canonical slice",
+            "next_action": "flat slice",
+            "target_objects": ["flat/target"],
+            "active_object_refs": ["canonical/target"]
+        })).unwrap();
+        normalize_checkpoint_tool_surface_fields(&mut req);
+        let intent = req.action_intent.unwrap();
+        assert_eq!(intent.action_type, "canonical_action");
+        assert_eq!(intent.lifecycle_stage, WorkpointLifecycleStage::Plan);
+        assert_eq!(req.next_slice.as_deref(), Some("canonical slice"));
+        assert_eq!(
+            req.active_object_refs,
+            Some(vec!["canonical/target".to_string()])
+        );
+    }
+
+    #[test]
+    fn legacy_action_type_alias_and_blank_guards_stay_fail_closed() {
+        let mut req = serde_json::from_value::<WorkpointCheckpointRequest>(json!({
+            "mission": "Session transfer save",
+            "next_slice": "resume",
+            "action_type": "session_transfer_save"
+        }))
+        .unwrap();
+        normalize_checkpoint_tool_surface_fields(&mut req);
+        assert_eq!(
+            req.action_intent.unwrap().action_type,
+            "session_transfer_save"
+        );
+
+        let mut blank = serde_json::from_value::<WorkpointCheckpointRequest>(json!({
+            "mission": "m",
+            "current_action": "   ",
+            "next_action": "  ",
+            "lifecycle_stage": "not_a_stage"
+        }))
+        .unwrap();
+        normalize_checkpoint_tool_surface_fields(&mut blank);
+        assert!(
+            blank.action_intent.is_none(),
+            "blank or unknown flat fields must not mint an empty intent"
+        );
+        assert!(blank.next_slice.is_none());
+    }
+
+    #[test]
+    fn blocker_inputs_accept_strings_and_records_and_drop_blank_reasons() {
+        let strings: CheckpointBlockersInput =
+            serde_json::from_value(json!(["admission circularity", "  "])).unwrap();
+        let records = strings.into_records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].reason, "admission circularity");
+        assert_eq!(records[0].severity.as_deref(), Some("medium"));
+        assert_eq!(records[0].status.as_deref(), Some("open"));
+
+        let native: CheckpointBlockersInput = serde_json::from_value(json!([
+            {"reason": "typed blocker", "severity": "high", "status": "open"}
+        ]))
+        .unwrap();
+        assert_eq!(native.into_records()[0].reason, "typed blocker");
+    }
 
     #[test]
     fn incomplete_prepare_recovery_is_exact_scoped_and_cannot_grant_execution() {

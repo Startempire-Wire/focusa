@@ -75,12 +75,23 @@ test('native Pi projects a private ad hoc request and restores it only to its ow
     assert.ok(!(await effect('read', { path }))?.block);
     const result = await nativeRead.execute(`read-${repo}`, { path }, undefined, undefined, runner.createContext());
     assert.ok(result.content.some(item => item.type === 'text' && item.text.includes(content)));
-    assert.equal((await effect('write', { path, content: 'unexpected change' }))?.block, true);
-    const refusal = await effect('bash', { command: 'printf private-canary' });
-    assert.equal(refusal?.block, true);
-    assert.match(refusal.reason,/bash: Tool admission refused/);
-    assert.match(refusal.reason,/OS write access and authentication were not tested/);
-    assert.doesNotMatch(refusal.reason,/private-canary|reopen Pi|restart Pi|renewed permission/i);
+    // Advisory-first: an ad hoc session's shell/file mutations are allowed by
+    // default; Focusa never blocks real work without explicit enforcement.
+    assert.ok(!(await effect('write', { path, content: 'unexpected change' }))?.block);
+    assert.ok(!(await effect('bash', { command: 'printf private-canary' }))?.block);
+    // Explicit strict enforcement still refuses ad hoc mutations with guidance.
+    process.env.FOCUSA_WORKPOINT_MUTATION_ENFORCEMENT = 'strict';
+    try {
+      assert.equal((await effect('write', { path, content: 'unexpected change' }))?.block, true);
+      const refusal = await effect('bash', { command: 'printf private-canary' });
+      assert.equal(refusal?.block, true);
+      assert.match(refusal.reason,/bash: Tool admission refused/);
+      assert.match(refusal.reason,/OS write access and authentication were not tested/);
+      assert.match(refusal.reason,/Ad hoc research can use dedicated read tools/);
+      assert.doesNotMatch(refusal.reason,/private-canary|reopen Pi|restart Pi|renewed permission/i);
+    } finally {
+      delete process.env.FOCUSA_WORKPOINT_MUTATION_ENFORCEMENT;
+    }
     // The denied shell call must not prevent another permitted read in this session.
     assert.ok(!(await effect('read', {path}))?.block);
     const continued = await nativeRead.execute(`after-denial-${repo}`,{path},undefined,undefined,runner.createContext());
