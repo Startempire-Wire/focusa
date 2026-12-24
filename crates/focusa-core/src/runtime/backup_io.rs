@@ -218,7 +218,10 @@ impl MaintenanceLock {
                     bail!("backup maintenance operation already active");
                 }
                 fs::remove_file(&path).context("remove stale backup maintenance lock")?;
-                let mut file = OpenOptions::new().create_new(true).write(true).open(&path)
+                let mut file = OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(&path)
                     .context("re-acquire backup maintenance lock after stale takeover")?;
                 writeln!(
                     file,

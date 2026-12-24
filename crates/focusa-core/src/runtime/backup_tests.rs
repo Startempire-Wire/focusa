@@ -256,7 +256,10 @@ fn overlap_lock_fails_closed_before_snapshot_side_effects() {
     // so stale-lock takeover must refuse and fail closed.
     std::fs::write(
         policy.backup_root.join("locks/maintenance.lock"),
-        format!("pid={}\nstarted_at=2026-12-24T00:00:00Z", std::process::id()),
+        format!(
+            "pid={}\nstarted_at=2026-12-24T00:00:00Z",
+            std::process::id()
+        ),
     )
     .unwrap();
     let error = create_full_generation(&db, &policy, "slot-locked", "test")

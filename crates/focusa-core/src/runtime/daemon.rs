@@ -1611,9 +1611,8 @@ Return ONLY valid JSON:
                             self.pending_focus_gate_projection();
                         if changed {
                             if newly_surfaced > 0 || self.gate_checkpoint_due() {
-                                persistence_entries.push(
-                                    self.commit_focus_gate_projection(gate_after),
-                                );
+                                persistence_entries
+                                    .push(self.commit_focus_gate_projection(gate_after));
                             } else {
                                 // Throttled checkpoint: fold into hot state only.
                                 self.state.focus_gate = gate_after;
