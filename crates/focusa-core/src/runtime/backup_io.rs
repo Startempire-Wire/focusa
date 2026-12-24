@@ -125,6 +125,26 @@ pub(super) fn canonical_regular_file(path: &Path) -> Result<PathBuf> {
     Ok(path.canonicalize()?)
 }
 
+pub(super) struct StagingCleanupGuard {
+    pub(super) dir: PathBuf,
+    pub(super) settled: bool,
+}
+
+impl Drop for StagingCleanupGuard {
+    fn drop(&mut self) {
+        if self.settled {
+            return;
+        }
+        // Failed runs must not orphan multi-GB staged copies: each leak
+        // accumulated until disk pressure killed subsequent runs.
+        if let Err(error) = fs::remove_dir_all(&self.dir) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::error!(error = %error, dir = %self.dir.display(), "failed to clean leaked backup staging directory");
+            }
+        }
+    }
+}
+
 pub(super) struct FailureReceiptGuard {
     path: PathBuf,
     receipt: BackupReceipt,
@@ -161,19 +181,56 @@ pub(super) struct MaintenanceLock(PathBuf);
 impl MaintenanceLock {
     pub(super) fn acquire(root: &Path) -> Result<Self> {
         let path = root.join("locks/maintenance.lock");
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&path)
-            .context("backup maintenance operation already active")?;
-        writeln!(
-            file,
-            "pid={}\nstarted_at={}",
-            std::process::id(),
-            Utc::now().to_rfc3339()
-        )?;
-        file.sync_all()?;
-        Ok(Self(path))
+        match OpenOptions::new().create_new(true).write(true).open(&path) {
+            Ok(mut file) => {
+                writeln!(
+                    file,
+                    "pid={}\nstarted_at={}",
+                    std::process::id(),
+                    Utc::now().to_rfc3339()
+                )?;
+                file.sync_all()?;
+                Ok(Self(path))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                // A clean daemon shutdown mid-operation can exit without running
+                // this lock's Drop, leaving a stale lock that blocks every run
+                // across restarts. Recover by taking over the lock when its
+                // recorded pid is no longer alive.
+                let contents = fs::read_to_string(&path).unwrap_or_default();
+                let holder_alive = contents
+                    .lines()
+                    .find_map(|line| line.strip_prefix("pid="))
+                    .and_then(|pid| pid.trim().parse::<i32>().ok())
+                    .is_some_and(|pid| {
+                        #[cfg(unix)]
+                        {
+                            // kill(pid, 0): signal 0 probes existence without
+                            // touching the process. 0 = alive, -1/ESRCH = dead.
+                            unsafe { libc::kill(pid, 0) == 0 }
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            false
+                        }
+                    });
+                if holder_alive {
+                    bail!("backup maintenance operation already active");
+                }
+                fs::remove_file(&path).context("remove stale backup maintenance lock")?;
+                let mut file = OpenOptions::new().create_new(true).write(true).open(&path)
+                    .context("re-acquire backup maintenance lock after stale takeover")?;
+                writeln!(
+                    file,
+                    "pid={}\nstarted_at={}",
+                    std::process::id(),
+                    Utc::now().to_rfc3339()
+                )?;
+                file.sync_all()?;
+                Ok(Self(path))
+            }
+            Err(error) => Err(error).context("backup maintenance operation already active"),
+        }
     }
 }
 impl Drop for MaintenanceLock {
@@ -270,6 +327,24 @@ pub(super) fn file_identity(path: &Path) -> Result<String> {
     #[cfg(not(unix))]
     {
         Ok(format!("len:{}", metadata.len()))
+    }
+}
+/// Stable file identity for drift detection during a live-processed backup:
+/// dev+inode only. The live database legitimately grows (its length changes)
+/// while the daemon keeps writing events; SQLite's online backup API guarantees
+/// snapshot consistency independently (staged copy passes PRAGMA quick_check).
+/// Length-equality here turned every full generation on an active daemon into a
+/// false-positive "identity drifted" abort (~58s after snapshot completion).
+pub(super) fn file_replacement_identity(path: &Path) -> Result<String> {
+    let metadata = fs::metadata(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(format!("dev:{}:ino:{}", metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(format!("exists:{}", metadata.is_file()))
     }
 }
 pub(super) fn pragma_u64(conn: &Connection, name: &str) -> Result<u64> {
