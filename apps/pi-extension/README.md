@@ -133,7 +133,9 @@ When adding a new `FocusaToolFamily`, update all family-indexed registries toget
 
 ## Optional Workpoint mutation enforcement
 
-File mutation enforcement is advisory by default. Set
+File mutation enforcement is advisory by default. Ad hoc sessions follow the
+same default and are no longer forced into strict mode; Focusa stays advisory
+and never blocks real work without explicit enforcement. Set
 `FOCUSA_WORKPOINT_MUTATION_ENFORCEMENT=block` (also accepts `enforce` or
 `strict`) to make Pi block `write` and `edit` calls outside the active canonical
 Workpoint's `target_objects`. Exact file targets and explicitly directory-shaped
