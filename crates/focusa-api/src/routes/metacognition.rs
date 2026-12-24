@@ -365,30 +365,68 @@ fn append_capture_index_entry(state: &AppState, scope: &WorkstreamKey, entry: &C
     }
 }
 
+#[derive(Default)]
+struct CaptureIndexRead {
+    entries: Vec<CaptureIndexEntry>,
+    excluded_foreign_entries: usize,
+    excluded_unqualified_entries: usize,
+    malformed_rows: usize,
+    disk_read_status: &'static str,
+}
+
 fn load_capture_index_from_disk(
     state: &AppState,
     scope: &WorkstreamKey,
     cfg: MetaStoreConfig,
     now: chrono::DateTime<chrono::Utc>,
-) -> Vec<CaptureIndexEntry> {
+) -> CaptureIndexRead {
     let path = metacog_capture_index_path(state, scope);
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) => {
+            return CaptureIndexRead {
+                disk_read_status: if error.kind() == std::io::ErrorKind::NotFound {
+                    "not_found"
+                } else {
+                    "unavailable"
+                },
+                ..CaptureIndexRead::default()
+            };
+        }
     };
     let cutoff = now - chrono::Duration::minutes(cfg.ttl_minutes);
     let mut by_id = HashMap::new();
+    let mut excluded_foreign_entries = 0;
+    let mut excluded_unqualified_entries = 0;
+    let mut malformed_rows = 0;
     for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
         let Ok(entry) = serde_json::from_str::<CaptureIndexEntry>(line) else {
+            malformed_rows += 1;
             continue;
         };
         if entry.created_at >= cutoff {
-            by_id.insert(entry.capture_id.clone(), entry);
+            match entry.scope.as_ref() {
+                Some(entry_scope) if entry_scope == scope => {
+                    by_id.insert(entry.capture_id.clone(), entry);
+                }
+                Some(_) => excluded_foreign_entries += 1,
+                None => excluded_unqualified_entries += 1,
+            }
         }
     }
     let mut entries = by_id.into_values().collect::<Vec<_>>();
     entries.sort_by_key(|entry| Reverse(entry.created_at));
     entries.truncate(cfg.max_captures);
-    entries
+    CaptureIndexRead {
+        entries,
+        excluded_foreign_entries,
+        excluded_unqualified_entries,
+        malformed_rows,
+        disk_read_status: "read",
+    }
 }
 
 fn load_capture_record_from_path(path: &str) -> Option<CaptureRecord> {
@@ -811,11 +849,19 @@ async fn retrieve(
 
     let mut by_id = HashMap::new();
     let mut index_by_id = HashMap::new();
-    for entry in load_capture_index_from_disk(&state, &scope, cfg, now) {
-        index_by_id.insert(entry.capture_id.clone(), entry);
-    }
-    for entry in in_memory_index {
-        index_by_id.insert(entry.capture_id.clone(), entry);
+    let disk_read = load_capture_index_from_disk(&state, &scope, cfg, now);
+    let mut excluded_foreign_entries = disk_read.excluded_foreign_entries;
+    let mut excluded_unqualified_entries = disk_read.excluded_unqualified_entries;
+    // Qualify before deduplication: a colliding foreign/legacy row must not
+    // overwrite a valid scoped lesson during restore or cache reconciliation.
+    for entry in disk_read.entries.into_iter().chain(in_memory_index) {
+        match entry.scope.as_ref() {
+            Some(entry_scope) if entry_scope == &scope => {
+                index_by_id.insert(entry.capture_id.clone(), entry);
+            }
+            Some(_) => excluded_foreign_entries += 1,
+            None => excluded_unqualified_entries += 1,
+        }
     }
     for capture in in_memory_records {
         by_id.insert(capture.capture_id.clone(), capture);
@@ -863,17 +909,26 @@ async fn retrieve(
         .take(page_size)
         .collect::<Vec<_>>();
 
+    let mut full_record_scope_mismatches = 0usize;
     let candidates = page
         .iter()
         .enumerate()
         .map(|(idx, (score, entry))| {
-            let full_record = if body.summary_only {
+            let full_candidate = if body.summary_only {
                 None
             } else {
-                by_id.get(&entry.capture_id).cloned().or_else(|| {
-                    load_capture_record_from_path(&entry.storage_path)
-                })
+                by_id
+                    .get(&entry.capture_id)
+                    .cloned()
+                    .or_else(|| load_capture_record_from_path(&entry.storage_path))
             };
+            let full_record_scope_mismatch = full_candidate.as_ref().is_some_and(|record| {
+                record.scope.as_ref() != Some(&scope) || record.capture_id != entry.capture_id
+            });
+            if full_record_scope_mismatch {
+                full_record_scope_mismatches += 1;
+            }
+            let full_record = full_candidate.filter(|_| !full_record_scope_mismatch);
             let summary = if body.summary_only {
                 entry.summary.clone()
             } else {
@@ -885,9 +940,17 @@ async fn retrieve(
 
             json!({
                 "capture_id": entry.capture_id,
+                "scope": entry.scope,
                 "kind": entry.kind,
                 "summary": summary,
-                "summary_only": body.summary_only,
+                "summary_only": body.summary_only || full_record.is_none(),
+                "qualification_warnings": if full_record_scope_mismatch {
+                    vec!["full_record_scope_mismatch_using_scoped_summary"]
+                } else if !body.summary_only && full_record.is_none() {
+                    vec!["full_record_unavailable_using_scoped_summary"]
+                } else {
+                    vec![]
+                },
                 "score": score,
                 "rank": cursor_offset + idx + 1,
                 "confidence": entry.confidence,
@@ -900,6 +963,8 @@ async fn retrieve(
             })
         })
         .collect::<Vec<_>>();
+    let returned_count = candidates.len();
+    let excluded_entries = excluded_foreign_entries + excluded_unqualified_entries;
 
     let next_cursor = if cursor_offset + page_size < total {
         Some((cursor_offset + page_size).to_string())
@@ -909,6 +974,19 @@ async fn retrieve(
 
     Ok(Json(with_human_readable(
         json!({
+            // This is the key used for the store/disk read, not caller input.
+            // Additive qualification lets native adapters reject old/global
+            // or mixed replies while existing clients keep their fields.
+            "scope": scope,
+            "scope_integrity": {
+                "status": if excluded_entries > 0 || full_record_scope_mismatches > 0
+                    || disk_read.malformed_rows > 0 || disk_read.disk_read_status == "unavailable" { "partial" } else { "qualified" },
+                "excluded_foreign_entries": excluded_foreign_entries,
+                "excluded_unqualified_entries": excluded_unqualified_entries,
+                "full_record_scope_mismatches": full_record_scope_mismatches,
+                "disk_read_status": disk_read.disk_read_status,
+                "malformed_index_rows": disk_read.malformed_rows,
+            },
             "candidates": candidates,
             "next_cursor": next_cursor,
             "page_size": page_size,
@@ -928,8 +1006,8 @@ async fn retrieve(
             }
         }),
         format!(
-            "Retrieved {} metacognition candidate(s). Next: inspect the top lesson or reflect if evidence is weak.",
-            page_size
+            "Retrieved {returned_count} scoped metacognition candidate(s); excluded {excluded_entries} foreign or unqualified index entries. Disk index status: {}; malformed rows: {}. Next: inspect retrieval integrity and the retained lesson before relying on it.",
+            disk_read.disk_read_status, disk_read.malformed_rows
         ),
     )))
 }
@@ -1550,6 +1628,224 @@ mod tests {
             Some("Metacognition capture stored. Next: retrieve it.")
         );
         assert_eq!(response.get("status").and_then(Value::as_str), Some("ok"));
+    }
+
+    #[tokio::test]
+    async fn retrieve_qualifies_resolved_scope_and_rejects_mixed_index_rows() {
+        use axum::body::{Body, to_bytes};
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let (state, _persistence) = crate::routes::turn::tests::setup_state(None).await;
+        let fixture_root = PathBuf::from(&state.config.data_dir).join("retrieval-projects");
+        let context = |name: &str, continuity: &str| ScopeContext {
+            project_root: Some(fixture_root.join(name).to_string_lossy().to_string()),
+            continuity_id: Some(continuity.to_string()),
+            ..ScopeContext::default()
+        };
+        let life = context("life", "life-continuity");
+        let business = context("business", "business-continuity");
+        let life_key = life.require_workstream_key().expect("life scope");
+        let business_key = business.require_workstream_key().expect("business scope");
+        let scoped_capture = |id: &str, key: Option<WorkstreamKey>| {
+            let mut record = capture(id, Utc::now());
+            record.scope = key;
+            record.content = format!("verified outcome {id}");
+            record.storage_path = fixture_root
+                .join(format!("{id}.json"))
+                .display()
+                .to_string();
+            record
+        };
+        let own = scoped_capture("life-result", Some(life_key.clone()));
+        let foreign = scoped_capture("business-result", Some(business_key.clone()));
+        let legacy = scoped_capture("unqualified-result", None);
+        let mut colliding_foreign = foreign.clone();
+        colliding_foreign.capture_id = own.capture_id.clone();
+        let mut forged_full = own.clone();
+        forged_full.scope = Some(business_key.clone());
+        forged_full.content = "foreign full record must not be exposed".to_string();
+        {
+            let mut stores = state.metacog_by_scope.lock().expect("metacog store");
+            let life_store = stores.entry(life_key.clone()).or_default();
+            life_store.capture_hot_index = [&own, &foreign, &legacy, &colliding_foreign]
+                .into_iter()
+                .map(capture_index_entry)
+                .collect();
+            life_store.captures.push(forged_full);
+            stores
+                .entry(business_key.clone())
+                .or_default()
+                .capture_hot_index = vec![capture_index_entry(&foreign)];
+        }
+        // Restored index pollution must be rejected just like hot-cache rows.
+        append_capture_index_entry(&state, &life_key, &capture_index_entry(&own));
+        append_capture_index_entry(&state, &life_key, &capture_index_entry(&foreign));
+        append_capture_index_entry(&state, &life_key, &capture_index_entry(&legacy));
+        append_capture_index_entry(&state, &life_key, &capture_index_entry(&colliding_foreign));
+        let disk_read = load_capture_index_from_disk(
+            &state,
+            &life_key,
+            metacog_store_config(&state.config),
+            Utc::now(),
+        );
+        assert_eq!(disk_read.entries.len(), 1);
+        assert_eq!(disk_read.entries[0].scope.as_ref(), Some(&life_key));
+        let app = router().with_state(state.clone());
+        for (request_scope, expected_key, expected_id) in [
+            (life, life_key, "life-result"),
+            (business, business_key, "business-result"),
+        ] {
+            let request = Request::builder()
+                .method("POST")
+                .uri("/v1/metacognition/retrieve")
+                .header("content-type", "application/json")
+                .header(
+                    "x-scope-project-root",
+                    request_scope.project_root.as_deref().unwrap(),
+                )
+                .header(
+                    "x-scope-continuity-id",
+                    request_scope.continuity_id.as_deref().unwrap(),
+                )
+                .body(Body::from(
+                    json!({
+                        "current_ask": "verified outcome", "k": 8, "summary_only": false
+                    })
+                    .to_string(),
+                ))
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["scope"], json!(expected_key));
+            assert_eq!(body["total_candidates"], 1);
+            assert_eq!(body["candidates"][0]["capture_id"], expected_id);
+            assert_eq!(body["candidates"][0]["scope"], body["scope"]);
+            if expected_id == "life-result" {
+                assert_eq!(body["scope_integrity"]["status"], "partial");
+                assert_eq!(body["scope_integrity"]["excluded_foreign_entries"], 4);
+                assert_eq!(body["scope_integrity"]["excluded_unqualified_entries"], 2);
+                assert_eq!(body["scope_integrity"]["full_record_scope_mismatches"], 1);
+                assert_eq!(body["candidates"][0]["summary_only"], true);
+                assert_eq!(
+                    body["candidates"][0]["qualification_warnings"][0],
+                    "full_record_scope_mismatch_using_scoped_summary"
+                );
+            }
+            assert!(
+                !body
+                    .to_string()
+                    .contains("foreign full record must not be exposed")
+            );
+            assert!(!body.to_string().contains("unqualified-result"));
+        }
+    }
+
+    #[tokio::test]
+    async fn retrieve_scope_qualification_does_not_bypass_permission_or_missing_scope() {
+        let (state, _persistence) = crate::routes::turn::tests::setup_state(None).await;
+        let request = || {
+            Json(RetrieveBody {
+                current_ask: "existing outcome".to_string(),
+                scope_tags: vec![],
+                k: 5,
+                cursor: None,
+                summary_only: true,
+            })
+        };
+        let missing = retrieve(
+            State(state),
+            ScopeContext::default(),
+            HeaderMap::new(),
+            request(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(missing.0, StatusCode::BAD_REQUEST);
+
+        let (state, _persistence) =
+            crate::routes::turn::tests::setup_state(Some("test-only-token".into())).await;
+        let scope = ScopeContext {
+            project_root: Some(
+                PathBuf::from(&state.config.data_dir)
+                    .join("permission-project")
+                    .display()
+                    .to_string(),
+            ),
+            continuity_id: Some("permission-continuity".to_string()),
+            ..ScopeContext::default()
+        };
+        let denied = retrieve(State(state), scope, HeaderMap::new(), request())
+            .await
+            .unwrap_err();
+        assert_eq!(denied.0, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn retrieve_reports_unreadable_or_malformed_index_as_partial_not_empty_knowledge() {
+        let (state, _persistence) = crate::routes::turn::tests::setup_state(None).await;
+        let scope_context = ScopeContext {
+            project_root: Some(
+                PathBuf::from(&state.config.data_dir)
+                    .join("index-integrity-project")
+                    .display()
+                    .to_string(),
+            ),
+            continuity_id: Some("index-integrity-continuity".to_string()),
+            ..ScopeContext::default()
+        };
+        let scope = scope_context.require_workstream_key().unwrap();
+        let path = metacog_capture_index_path(&state, &scope);
+        let request = || {
+            Json(RetrieveBody {
+                current_ask: "prior result".into(),
+                scope_tags: vec![],
+                k: 5,
+                cursor: None,
+                summary_only: true,
+            })
+        };
+        let missing = retrieve(
+            State(state.clone()),
+            scope_context.clone(),
+            HeaderMap::new(),
+            request(),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(missing["scope_integrity"]["disk_read_status"], "not_found");
+        assert_eq!(missing["scope_integrity"]["status"], "qualified");
+        // A directory is deterministically unreadable as a JSONL file, even
+        // when this test runs with privileges that ignore file permissions.
+        fs::create_dir_all(&path).unwrap();
+        let unreadable = retrieve(
+            State(state.clone()),
+            scope_context.clone(),
+            HeaderMap::new(),
+            request(),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(
+            unreadable["scope_integrity"]["disk_read_status"],
+            "unavailable"
+        );
+        assert_eq!(unreadable["scope_integrity"]["status"], "partial");
+        assert_eq!(unreadable["candidates"], json!([]));
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, "invalid-json\n\n").unwrap();
+        let malformed = retrieve(State(state), scope_context, HeaderMap::new(), request())
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(malformed["scope_integrity"]["disk_read_status"], "read");
+        assert_eq!(malformed["scope_integrity"]["malformed_index_rows"], 1);
+        assert_eq!(malformed["scope_integrity"]["status"], "partial");
+        assert_eq!(malformed["candidates"], json!([]));
     }
 
     fn capture(id: &str, created_at: chrono::DateTime<chrono::Utc>) -> CaptureRecord {
