@@ -10,12 +10,14 @@ else
   exit 1
 fi
 
-if rg -n 'kind: "promoted_learning"\.to_string\(\)|promoted_capture_id|append_capture_index_entry\(&state, &index_entry\)|promoted learning was written back into metacognition retrieval memory' "$META" >/dev/null; then
-  echo "✓ PASS: promoted evaluations write learning back into retrieval memory"
-else
-  echo "✗ FAIL: metacognition evaluate does not promote learning into retrieval memory" >&2
+evaluate=$(sed -n '/^async fn evaluate(/,/^}/p' "$META")
+if ! grep -Fq 'observations::assess(&body.observed_metrics)' <<<"$evaluate" ||
+    ! grep -Fq '"promoted_capture_id": null' <<<"$evaluate" ||
+    grep -Eq 'append_capture_index_entry|\.captures\.push|capture_learning_signal|kind: "promoted_learning"|promotion_score\(' <<<"$evaluate"; then
+  echo "✗ FAIL: narrative evaluations must not promote observations into retrieval memory" >&2
   exit 1
 fi
+echo "✓ PASS: narrative evaluations are separate from promotion"
 
 if rg -n '"evaluation_memory"|"evaluations_recorded"|"promoted_evaluations"' "$META" >/dev/null; then
   echo "✓ PASS: metacognition status exposes evaluation memory counters"
