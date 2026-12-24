@@ -1,8 +1,8 @@
 {
   "schema": "focusa.distribution_manifest.v1",
   "release_version": "0.9.219",
-  "source_commit": "b45aff5de",
-  "generated_at": "2026-12-24T18:04:37.714325Z",
+  "source_commit": "714b30f39",
+  "generated_at": "2026-12-24T19:25:16.239037Z",
   "digest_contract": "sha256-tree-v1",
   "artifacts": {
     "Cargo.toml": "sha256:022ba8f45942ed8b9696a9019f53c2cdc74e94b162e7a0c3920990cb99409689",
@@ -16,8 +16,8 @@
   "components": {
     "rust_runtime": {
       "algorithm": "sha256-tree-v1",
-      "sha256": "sha256:94078cc4b77f933bc404694e2d336ecc6cc3c60b7ed0840115b4533f010568f7",
-      "file_count": 885,
+      "sha256": "sha256:695f234eb24bb8b110fd68c616be0b89ddb253b64d8d69662b505b30fae3d214",
+      "file_count": 886,
       "source_paths": [
         "Cargo.toml",
         "Cargo.lock",
