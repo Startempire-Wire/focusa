@@ -370,7 +370,7 @@
   </section>
 
   <section class="section about">
-    <span>Focusa v0.9.218-dev</span><span>·</span><span>Cognitive Governance</span>
+    <span>Focusa v0.9.219</span><span>·</span><span>Cognitive Governance</span>
   </section>
 </div>
 
