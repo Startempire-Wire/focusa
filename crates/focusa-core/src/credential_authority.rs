@@ -6,7 +6,9 @@
 //! identifier and NO secret value — agents request ROLES, never vault
 //! item names or raw values unless the operator deliberately permits it.
 
+use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashSet};
 
 pub const CREDENTIAL_PROVIDER_DESCRIPTOR_SCHEMA: &str = "focusa.credential_provider_descriptor.v1";
 pub const CREDENTIAL_ROLE_SCHEMA: &str = "focusa.credential_role.v1";
@@ -75,6 +77,7 @@ pub enum CredentialOperation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CredentialRequirement {
     pub schema: String,
     pub requirement_id: String,
@@ -99,6 +102,7 @@ pub struct CredentialRequirement {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CredentialUseGrant {
     pub schema: String,
     pub grant_id: String,
@@ -120,59 +124,109 @@ pub struct GrantVerdict {
     pub reasons: Vec<String>,
 }
 
-/// Deterministic grant resolution: a requirement is satisfied only when a
-/// grant matches role + operation + exposure + target + consumer, is
-/// unexpired, and has remaining use count. No partial satisfaction.
+fn exact_ref(value: &str) -> bool {
+    !value.is_empty() && value.trim() == value && value != "*"
+}
+
+fn targets(refs: &[String]) -> Option<HashSet<&str>> {
+    let unique = refs.iter().map(String::as_str).collect::<HashSet<_>>();
+    (!refs.is_empty() && unique.len() == refs.len() && unique.iter().all(|v| exact_ref(v)))
+        .then_some(unique)
+}
+
+/// Caller-supplied models are advisory, never permission to use a credential.
+/// The legacy grant cannot attest project/workstream, generation or revocation.
+/// Do not silently accept additional constraints that this model cannot verify.
 pub fn verify_requirement(
     requirement: &CredentialRequirement,
     grants: &[CredentialUseGrant],
     now: &str,
 ) -> GrantVerdict {
-    let mut reasons = Vec::new();
-    let matching: Vec<&CredentialUseGrant> = grants
+    let deny = |reason: &str| GrantVerdict {
+        satisfied: false,
+        reasons: vec![reason.to_string()],
+    };
+    let Ok(now) = DateTime::parse_from_rfc3339(now) else {
+        return deny("invalid evaluation time");
+    };
+    if requirement.schema != CREDENTIAL_REQUIREMENT_SCHEMA
+        || ![
+            &requirement.requirement_id,
+            &requirement.project_scope_ref,
+            &requirement.workstream_ref,
+            &requirement.callgraph_frame_ref,
+            &requirement.credential_role_ref,
+            &requirement.required_exposure_mode,
+            &requirement.exact_consumer_ref,
+        ]
         .iter()
-        .filter(|grant| {
-            grant.credential_role_ref == requirement.credential_role_ref
-                && grant.operation == requirement.required_operation
-                && grant.exposure_mode == requirement.required_exposure_mode
-                && grant.consumer_ref == requirement.exact_consumer_ref
-                && requirement
-                    .exact_target_refs
-                    .iter()
-                    .all(|target| grant.exact_target_refs.contains(target))
-        })
-        .collect();
-    if matching.is_empty() {
-        reasons.push("no grant matches the requirement".to_string());
+        .all(|v| exact_ref(v))
+    {
+        return deny("invalid requirement schema or scope");
+    }
+    if !requirement.required_auth_challenge_support.is_empty()
+        || !requirement.precondition_refs.is_empty()
+        || !requirement.evidence_requirement_refs.is_empty()
+    {
+        return deny("additional requirements cannot be verified by the advisory grant model");
+    }
+    let Some(required_targets) = targets(&requirement.exact_target_refs) else {
+        return deny("invalid requirement targets");
+    };
+
+    let mut ids = HashSet::new();
+    let mut usable = 0usize;
+    let mut reasons = BTreeSet::new();
+    for grant in grants {
+        // Conflicting snapshots of a single ID must not be resolved by order.
+        if !ids.insert(&grant.grant_id) {
+            return deny("duplicate grant identifier");
+        }
+        if grant.credential_role_ref != requirement.credential_role_ref
+            || grant.operation != requirement.required_operation
+            || grant.exposure_mode != requirement.required_exposure_mode
+            || grant.consumer_ref != requirement.exact_consumer_ref
+            || grant.exact_target_refs.len() != required_targets.len()
+            || !grant
+                .exact_target_refs
+                .iter()
+                .all(|v| required_targets.contains(v.as_str()))
+        {
+            continue;
+        }
+        let reason = match remaining_validity(grant, now) {
+            Ok(seconds) if seconds >= requirement.validity_minimum_seconds => {
+                usable += 1;
+                continue;
+            }
+            Ok(_) => "matching grant has insufficient remaining validity",
+            Err(GrantState::Issued) => "matching grant is not yet active",
+            Err(GrantState::Expired) => "matching grant is expired",
+            Err(GrantState::Exhausted) => "matching grant has no remaining use count",
+            Err(_) => "matching grant has invalid or unsupported metadata",
+        };
+        reasons.insert(reason.to_string());
+    }
+    if usable == 0 && reasons.is_empty() {
+        return deny("no grant matches the requirement");
+    }
+    // Preserve the legacy lower bound of one distinct usable grant per
+    // required use. Repeated entries and exhausted grants are not capacity.
+    if usable < requirement.use_count_required.max(1) as usize {
+        if requirement.use_count_required > 1 {
+            reasons.insert(format!(
+                "requirement needs {} grants, {} usable",
+                requirement.use_count_required, usable
+            ));
+        }
         return GrantVerdict {
             satisfied: false,
-            reasons,
+            reasons: reasons.into_iter().collect(),
         };
     }
-    let usable: Vec<&&CredentialUseGrant> = matching
-        .iter()
-        .filter(|grant| grant.expires_at.as_str() > now)
-        .collect();
-    if usable.is_empty() {
-        reasons.push("matching grants are expired".to_string());
-    }
-    let has_count = usable
-        .iter()
-        .any(|grant| grant.use_count_used < grant.use_count_allowed);
-    if !has_count {
-        reasons.push("no matching grant has remaining use count".to_string());
-    }
-    if requirement.use_count_required > 0 && usable.len() < requirement.use_count_required as usize
-    {
-        reasons.push(format!(
-            "requirement needs {} grants, {} usable",
-            requirement.use_count_required,
-            usable.len()
-        ));
-    }
     GrantVerdict {
-        satisfied: reasons.is_empty(),
-        reasons,
+        satisfied: true,
+        reasons: Vec::new(),
     }
 }
 
@@ -276,6 +330,167 @@ mod tests {
         assert!(!verdict.satisfied);
     }
 
+    const NOW: &str = "2026-08-16T12:00:00Z";
+    const EXPIRES: &str = "2026-08-16T12:01:00Z";
+
+    #[test]
+    fn lifecycle_and_verdict_use_real_instants_not_text_order() {
+        let req = requirement(CredentialOperation::Use, &["dns.example.com"]);
+        for (issued, expires, now, expected) in [
+            (NOW, EXPIRES, NOW, GrantState::Active),
+            (
+                NOW,
+                EXPIRES,
+                "2026-08-16T14:00:00+02:00",
+                GrantState::Active,
+            ),
+            (NOW, EXPIRES, EXPIRES, GrantState::Expired),
+            (
+                "2026-08-16T10:00:00Z",
+                "2026-08-16T13:00:00+02:00",
+                NOW,
+                GrantState::Expired,
+            ),
+            ("2026-08-16T12:00:00.001Z", EXPIRES, NOW, GrantState::Issued),
+            (EXPIRES, NOW, NOW, GrantState::Invalid),
+            (NOW, NOW, NOW, GrantState::Invalid),
+            ("bad", EXPIRES, NOW, GrantState::Invalid),
+            (NOW, "tomorrow", NOW, GrantState::Invalid),
+            (NOW, EXPIRES, "", GrantState::Invalid),
+        ] {
+            let mut g = grant(expires, 0, 1);
+            g.granted_at = issued.into();
+            assert_eq!(grant_state(&g, now), expected);
+            assert_eq!(
+                verify_requirement(&req, &[g], now).satisfied,
+                expected == GrantState::Active
+            );
+        }
+    }
+
+    #[test]
+    fn remaining_validity_is_rounded_down_and_never_wraps() {
+        let mut req = requirement(CredentialOperation::Use, &["dns.example.com"]);
+        let grants = [grant(EXPIRES, 0, 1)];
+        assert!(verify_requirement(&req, &grants, NOW).satisfied);
+        assert!(!verify_requirement(&req, &grants, "2026-08-16T12:00:00.001Z").satisfied);
+        req.validity_minimum_seconds = u64::MAX;
+        assert!(!verify_requirement(&req, &grants, NOW).satisfied);
+    }
+
+    #[test]
+    fn count_only_distinct_usable_grants() {
+        let mut req = requirement(CredentialOperation::Use, &["dns.example.com"]);
+        req.use_count_required = 2;
+        let a = grant(EXPIRES, 0, 3);
+        let mut b = a.clone();
+        let check = |b: &CredentialUseGrant| {
+            verify_requirement(&req, &[a.clone(), b.clone()], NOW).satisfied
+        };
+        assert!(!check(&b));
+        b.grant_id = "grant-2".into();
+        assert!(check(&b));
+        b.use_count_used = 3;
+        assert!(!check(&b));
+        b.use_count_used = 4;
+        assert_eq!(grant_state(&b, NOW), GrantState::Invalid);
+        assert!(!check(&b));
+        b.grant_id = a.grant_id.clone();
+        req.use_count_required = 1;
+        // Do not select the usable snapshot of a conflicting identifier.
+        assert!(!verify_requirement(&req, &[b.clone(), a.clone()], NOW).satisfied);
+        assert!(!verify_requirement(&req, &[a, b], NOW).satisfied);
+    }
+
+    #[test]
+    fn exact_target_set_and_requirement_constraints_are_not_optional() {
+        let mut req = requirement(CredentialOperation::Use, &["dns.example.com"]);
+        let mut g = grant(EXPIRES, 0, 1);
+        g.exact_target_refs.push("extra".into());
+        assert!(!verify_requirement(&req, &[g.clone()], NOW).satisfied);
+        req.exact_target_refs.insert(0, "extra".into());
+        assert!(verify_requirement(&req, &[g.clone()], NOW).satisfied);
+        g.exact_target_refs[1] = "dns.example.com".into();
+        assert!(!verify_requirement(&req, &[g], NOW).satisfied);
+        for unknown in [vec![], vec![""], vec![" "], vec!["*"], vec!["dup", "dup"]] {
+            let req = requirement(CredentialOperation::Use, &unknown);
+            let mut invalid = grant(EXPIRES, 0, 1);
+            invalid.exact_target_refs = req.exact_target_refs.clone();
+            assert!(!verify_requirement(&req, &[invalid], NOW).satisfied);
+        }
+        let req = requirement(CredentialOperation::Use, &["dns.example.com"]);
+        let grants = [grant(EXPIRES, 0, 1)];
+        for unsupported in [
+            CredentialRequirement {
+                project_scope_ref: " ".into(),
+                ..req.clone()
+            },
+            CredentialRequirement {
+                workstream_ref: "".into(),
+                ..req.clone()
+            },
+            CredentialRequirement {
+                schema: "v2".into(),
+                ..req.clone()
+            },
+            CredentialRequirement {
+                precondition_refs: vec!["pre".into()],
+                ..req.clone()
+            },
+            CredentialRequirement {
+                evidence_requirement_refs: vec!["proof".into()],
+                ..req.clone()
+            },
+            CredentialRequirement {
+                required_auth_challenge_support: vec!["challenge".into()],
+                ..req
+            },
+        ] {
+            assert!(!verify_requirement(&unsupported, &grants, NOW).satisfied);
+        }
+    }
+
+    #[test]
+    fn reject_unknown_or_ambiguous_grant_models() {
+        let req = requirement(CredentialOperation::Use, &["dns.example.com"]);
+        let g = grant(EXPIRES, 0, 1);
+        for bad in [
+            CredentialUseGrant {
+                schema: "v2".into(),
+                ..g.clone()
+            },
+            CredentialUseGrant {
+                grant_id: "".into(),
+                ..g.clone()
+            },
+            CredentialUseGrant {
+                consumer_ref: "elsewhere".into(),
+                ..g.clone()
+            },
+            CredentialUseGrant {
+                exposure_mode: "different".into(),
+                ..g.clone()
+            },
+            CredentialUseGrant {
+                credential_role_ref: "other".into(),
+                ..g.clone()
+            },
+        ] {
+            assert!(!verify_requirement(&req, &[bad], NOW).satisfied);
+        }
+        // Other grant shapes can carry restrictions the legacy model cannot honor.
+        for key in [
+            "status",
+            "revocation_ref",
+            "project_scope_ref",
+            "generation",
+        ] {
+            let mut raw = serde_json::to_value(&g).unwrap();
+            raw[key] = serde_json::json!("unsupported");
+            assert!(serde_json::from_value::<CredentialUseGrant>(raw).is_err());
+        }
+    }
+
     #[test]
     fn redaction_guard_rejects_account_ids_and_secrets() {
         let clean = CredentialProviderDescriptor {
@@ -314,6 +529,7 @@ mod tests {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GrantState {
+    Invalid,
     Issued,
     Active,
     Exhausted,
@@ -321,14 +537,49 @@ pub enum GrantState {
     Revoked,
 }
 
+/// Match the lifecycle endpoint and the requirement endpoint on the same
+/// half-open interval. Only active grants have a usable remaining lifetime.
+fn remaining_validity(
+    grant: &CredentialUseGrant,
+    now: DateTime<FixedOffset>,
+) -> Result<u64, GrantState> {
+    if grant.schema != CREDENTIAL_USE_GRANT_SCHEMA
+        || !exact_ref(&grant.grant_id)
+        || !exact_ref(&grant.credential_role_ref)
+        || !exact_ref(&grant.consumer_ref)
+        || !exact_ref(&grant.exposure_mode)
+        || targets(&grant.exact_target_refs).is_none()
+        || grant.use_count_used > grant.use_count_allowed
+    {
+        return Err(GrantState::Invalid);
+    }
+    let issued =
+        DateTime::parse_from_rfc3339(&grant.granted_at).map_err(|_| GrantState::Invalid)?;
+    let expires =
+        DateTime::parse_from_rfc3339(&grant.expires_at).map_err(|_| GrantState::Invalid)?;
+    if expires <= issued {
+        return Err(GrantState::Invalid);
+    }
+    if now < issued {
+        return Err(GrantState::Issued);
+    }
+    if now >= expires {
+        return Err(GrantState::Expired);
+    }
+    if grant.use_count_used == grant.use_count_allowed {
+        return Err(GrantState::Exhausted);
+    }
+    Ok((expires - now).num_seconds() as u64)
+}
+
 pub fn grant_state(grant: &CredentialUseGrant, now: &str) -> GrantState {
-    if grant.expires_at.as_str() <= now {
-        return GrantState::Expired;
+    let Ok(now) = DateTime::parse_from_rfc3339(now) else {
+        return GrantState::Invalid;
+    };
+    match remaining_validity(grant, now) {
+        Ok(_) => GrantState::Active,
+        Err(state) => state,
     }
-    if grant.use_count_used >= grant.use_count_allowed {
-        return GrantState::Exhausted;
-    }
-    GrantState::Active
 }
 
 #[cfg(test)]
