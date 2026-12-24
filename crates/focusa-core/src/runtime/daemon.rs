@@ -246,6 +246,10 @@ pub struct Daemon {
     worker_tx: priority_queue::PrioritySender,
     worker_rx: priority_queue::PriorityReceiver,
     event_bus: Option<crate::runtime::event_bus::EventBus>,
+    /// Monotonic timestamp of the last committed full Focus Gate projection
+    /// checkpoint. Between checkpoints the gate state stays in hot state and is
+    /// re-derived by pipeline runs; only surfacing commits bypass the throttle.
+    last_gate_checkpoint: Option<std::time::Instant>,
 }
 
 impl Daemon {
@@ -331,6 +335,7 @@ impl Daemon {
             checkpoints: std::collections::HashMap::new(),
             cache: crate::cache::CacheStore::new(),
             event_bus: None,
+            last_gate_checkpoint: None,
         })
     }
 
@@ -1605,7 +1610,14 @@ Return ONLY valid JSON:
                         let (gate_after, newly_surfaced, changed) =
                             self.pending_focus_gate_projection();
                         if changed {
-                            persistence_entries.push(self.commit_focus_gate_projection(gate_after));
+                            if newly_surfaced > 0 || self.gate_checkpoint_due() {
+                                persistence_entries.push(
+                                    self.commit_focus_gate_projection(gate_after),
+                                );
+                            } else {
+                                // Throttled checkpoint: fold into hot state only.
+                                self.state.focus_gate = gate_after;
+                            }
                         }
                         newly_surfaced
                     } else {
@@ -1701,7 +1713,12 @@ Return ONLY valid JSON:
                     let (gate_after, newly_surfaced, changed) =
                         self.pending_focus_gate_projection();
                     if changed {
-                        entries.push(self.commit_focus_gate_projection(gate_after));
+                        if newly_surfaced > 0 || self.gate_checkpoint_due() {
+                            entries.push(self.commit_focus_gate_projection(gate_after));
+                        } else {
+                            // Throttled checkpoint: fold into hot state only.
+                            self.state.focus_gate = gate_after;
+                        }
                     }
 
                     if let Err(error) = self.persist_reducer_batch(entries.clone(), false).await {
@@ -1749,6 +1766,19 @@ Return ONLY valid JSON:
         (gate_after, newly_surfaced, changed)
     }
 
+    /// Focus Gate projection commit throttle: a full-state projection event is
+    /// committed when candidates surfaced (downstream-relevant) or at most once
+    /// per hour as a checkpoint. Pure signal/candidate accumulation stays in hot
+    /// state; the pipeline re-derives it from ingested signal events at runtime.
+    /// This bounds the event ledger: full-state dumps per state change were the
+    /// dominant ledger-growth driver (~360KB per commit, up to 1,200/day).
+    fn gate_checkpoint_due(&self) -> bool {
+        match self.last_gate_checkpoint {
+            Some(last) => last.elapsed() >= std::time::Duration::from_secs(3600),
+            None => true,
+        }
+    }
+
     fn commit_focus_gate_projection(&mut self, focus_gate: FocusGateState) -> EventLogEntry {
         let event = FocusaEvent::FocusGatePipelineCommitted {
             focus_gate: focus_gate.clone(),
@@ -1757,6 +1787,7 @@ Return ONLY valid JSON:
         entry.instance_id = self.current_instance_id;
         entry.thread_id = self.current_thread_id;
         entry.session_id = self.state.session.as_ref().map(|s| s.session_id);
+        self.last_gate_checkpoint = Some(std::time::Instant::now());
         self.state.focus_gate = focus_gate;
         self.state.version += 1;
         self.state.telemetry.total_events += 1;
@@ -1778,6 +1809,13 @@ Return ONLY valid JSON:
         let telemetry_events_before = self.state.telemetry.total_events;
         let (gate_after, newly_surfaced, changed) = self.pending_focus_gate_projection();
         if !changed {
+            return;
+        }
+        // Throttle: only surfaced candidates or the hourly checkpoint become
+        // durable full-state projection events. Throttled changes stay in hot
+        // state and are re-derived from ingested signals on the next run.
+        if !(newly_surfaced > 0 || self.gate_checkpoint_due()) {
+            self.state.focus_gate = gate_after;
             return;
         }
         let entry = self.commit_focus_gate_projection(gate_after);
