@@ -252,11 +252,72 @@ fn overlap_lock_fails_closed_before_snapshot_side_effects() {
     std::fs::create_dir_all(policy.backup_root.join("staging")).unwrap();
     std::fs::create_dir_all(policy.backup_root.join("generations")).unwrap();
     std::fs::create_dir_all(policy.backup_root.join("receipts")).unwrap();
-    std::fs::write(policy.backup_root.join("locks/maintenance.lock"), b"active").unwrap();
+    // A live overlapping operation: the lock carries this process's live pid,
+    // so stale-lock takeover must refuse and fail closed.
+    std::fs::write(
+        policy.backup_root.join("locks/maintenance.lock"),
+        format!("pid={}\nstarted_at=2026-12-24T00:00:00Z", std::process::id()),
+    )
+    .unwrap();
     let error = create_full_generation(&db, &policy, "slot-locked", "test")
         .unwrap_err()
         .to_string();
     assert!(error.contains("already active"));
+}
+
+#[test]
+fn stale_lock_takeover_recovers_after_dead_holder() {
+    let (_root, db, policy) = fixture();
+    std::fs::create_dir_all(policy.backup_root.join("locks")).unwrap();
+    std::fs::create_dir_all(policy.backup_root.join("staging")).unwrap();
+    std::fs::create_dir_all(policy.backup_root.join("generations")).unwrap();
+    std::fs::create_dir_all(policy.backup_root.join("receipts")).unwrap();
+    // A clean shutdown mid-operation can skip the lock's Drop: the file survives
+    // with a dead pid. The next run must take over the stale lock and succeed.
+    std::fs::write(
+        policy.backup_root.join("locks/maintenance.lock"),
+        format!("pid={}\nstarted_at=2026-12-24T00:00:00Z", 4_200_000),
+    )
+    .unwrap();
+    let manifest = create_full_generation(&db, &policy, "slot-stale", "test").unwrap();
+    assert_eq!(manifest.generation_kind, "full");
+    assert!(!policy.backup_root.join("locks/maintenance.lock").exists());
+}
+
+#[test]
+fn failed_generation_does_not_leak_staging() {
+    let (root, db, policy) = fixture();
+    std::fs::create_dir_all(policy.backup_root.join("locks")).unwrap();
+    std::fs::create_dir_all(policy.backup_root.join("staging")).unwrap();
+    std::fs::create_dir_all(policy.backup_root.join("generations")).unwrap();
+    std::fs::create_dir_all(policy.backup_root.join("receipts")).unwrap();
+    // Same schema as the fixture but without schema_version meta: the run fails
+    // AFTER the staged copy exists ("missing required schema_version metadata").
+    let no_meta = root.path().join("data/focusa-no-meta.sqlite");
+    let conn = Connection::open(&no_meta).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         CREATE TABLE events(event_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL);
+         CREATE TABLE event_hash_chain(
+           event_id TEXT PRIMARY KEY, chain_index INTEGER NOT NULL, event_hash TEXT NOT NULL);",
+    )
+    .unwrap();
+    drop(conn);
+    let error = create_full_generation(&no_meta, &policy, "slot-leak", "test")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("missing required schema_version"));
+    // The failed run must not leak its staged database copy.
+    let staging_entries: Vec<_> = std::fs::read_dir(policy.backup_root.join("staging"))
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .collect();
+    assert!(
+        staging_entries.is_empty(),
+        "failed generation leaked staging entries: {:?}",
+        staging_entries
+    );
 }
 
 #[test]
