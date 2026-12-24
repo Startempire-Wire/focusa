@@ -1,6 +1,6 @@
 [package]
 name = "focusa-menubar"
-version = "0.9.219"
+version = "0.9.220-dev"
 edition = "2021"
 
 [target.'cfg(target_os = "macos")'.dependencies]
