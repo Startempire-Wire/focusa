@@ -46,6 +46,7 @@ pub fn create_full_generation(
     }
 
     let source_identity = file_identity(&source)?;
+    let replacement_identity_at_start = file_replacement_identity(&source)?;
     let generation_id =
         deterministic_generation_id(slot_id, &source_identity, &policy.policy_digest);
     let generation_dir = policy.backup_root.join("generations").join(&generation_id);
@@ -80,6 +81,13 @@ pub fn create_full_generation(
         .join("staging")
         .join(format!("{generation_id}-{run_id}"));
     create_private_dir(&staging)?;
+    // Failure cleanup: any error past this point must not leak the staging
+    // directory. A failed run used to orphan its full 30G staged copy, which
+    // accumulated across retries until the disk hit critical pressure.
+    let mut staging_cleanup_guard = StagingCleanupGuard {
+        dir: staging.clone(),
+        settled: false,
+    };
     let staging_db = staging.join("focusa.sqlite");
     append_progress_receipt(&receipts, &planned_receipt, "snapshot_started", 0, None)?;
     online_backup(&source, &staging_db)?;
@@ -113,8 +121,8 @@ pub fn create_full_generation(
 
     let ecs_digest = inventory_digest(&data_dir.join("ecs"))?;
     let cold_digest = inventory_digest(&data_dir.join("events-cold"))?;
-    if file_identity(&source)? != source_identity {
-        bail!("source database identity drifted during backup")
+    if file_replacement_identity(&source)? != replacement_identity_at_start {
+        bail!("source database was replaced during backup");
     }
     let source_snapshot_sha256 = sha256_file(&staging_db)?;
     let compressed = staging.join("focusa.sqlite.zst");
@@ -161,6 +169,8 @@ pub fn create_full_generation(
     write_json_atomic(&staging.join("manifest.json"), &manifest)?;
     sync_dir(&staging)?;
     fs::rename(&staging, &generation_dir).context("commit backup generation")?;
+    // The staged content moved into the verified generation; do not delete it.
+    staging_cleanup_guard.settled = true;
     sync_dir(
         generation_dir
             .parent()
