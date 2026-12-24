@@ -3045,10 +3045,12 @@ export function registerTurns(pi: ExtensionAPI) {
     const decision = evaluateWorkpointMutation({
       toolName,
       toolInput,
+      // Focusa is advisory-first: the enforcement mode (default "advisory";
+      // opt-in "strict"/"block"/"enforce" via FOCUSA_WORKPOINT_MUTATION_ENFORCEMENT
+      // or the packet) decides whether a mutation is refused. An ad hoc session
+      // no longer forces strict enforcement — explicit strict mode still applies —
+      // and dedicated read tools always stay available.
       packet: adHoc ? null : getActiveWorkpointPacket(),
-      // A private research session cannot turn a general shell or file-edit
-      // tool into a read-only capability. Dedicated read tools stay available.
-      env: adHoc ? { FOCUSA_WORKPOINT_MUTATION_ENFORCEMENT: "strict" } : undefined,
       cwd: ctx.cwd,
     });
     if (!decision.block) return undefined;
