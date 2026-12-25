@@ -1,7 +1,7 @@
 {
   "schema": "focusa.pi_menu_inventory.v1",
   "generated": true,
-  "source_sha256": "55e1b91acf8a38b1747b0df66e68f898452eb4610a9956745d8824d9167d99c5",
+  "source_sha256": "bb4de70a5d3a9327a428ccce0a14b1be7bd5c69733470cfbbe0db9891885763e",
   "baseline": {
     "top_level_commands": 9,
     "simple_settings": 11,
