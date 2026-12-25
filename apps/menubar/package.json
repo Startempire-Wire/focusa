@@ -1,6 +1,6 @@
 {
   "name": "focusa-menubar",
-  "version": "0.9.220-dev",
+  "version": "0.9.221-dev",
   "private": true,
   "engines": {
     "node": ">=20"
