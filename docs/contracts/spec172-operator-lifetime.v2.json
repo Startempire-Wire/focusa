@@ -1,0 +1,22 @@
+{
+  "schema": "focusa.spec172.operator_lifetime.v2",
+  "extends": "spec172-license-types.v1.yaml",
+  "operator_seats": 1,
+  "node_limit": null,
+  "enrollment": "verified_same_operator",
+  "bundle_allocation": {
+    "sku": "focusa_uiai_operator_bundle_lifetime_v1",
+    "maximum_distinct_licenses": 50,
+    "unit": "verified_purchase",
+    "consumed_by_device_enrollment": false
+  },
+  "feature": "focusa.local.permanent.v1",
+  "key_set_commitment": "permanent_grant_digest",
+  "offline_expiry": null,
+  "products": [
+    ["focusa", "focusa_operator_lifetime_v1", "paid"],
+    ["uiai-engine", "uiai_operator_lifetime_v1", "paid"],
+    ["focusa", "focusa_uiai_operator_bundle_lifetime_v1", "bundle"],
+    ["uiai-engine", "focusa_uiai_operator_bundle_lifetime_v1", "bundle"]
+  ]
+}

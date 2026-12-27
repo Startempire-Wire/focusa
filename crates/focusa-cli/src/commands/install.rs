@@ -182,6 +182,7 @@ impl Drop for InstallerUi {
 /// No CLI, environment, or deserialization surface can supply this value.
 #[derive(Debug, Clone)]
 pub(crate) struct VerifiedInstallDigests {
+    pub(super) manual_apply: bool,
     release_tag: String,
     assets: std::collections::BTreeMap<String, String>,
 }
@@ -192,6 +193,7 @@ impl VerifiedInstallDigests {
         assets: std::collections::BTreeMap<String, String>,
     ) -> Self {
         Self {
+            manual_apply: false,
             release_tag,
             assets,
         }
@@ -2160,6 +2162,15 @@ pub async fn run(args: InstallArgs) -> Result<()> {
         phase: InstallPhase::InitializeEnvironment,
         message: "Preparing atomic installation".into(),
     });
+    // Inspect the prior installation before the atomic stash moves it away.
+    if let Some(binding) = &args.verified_asset_digests {
+        reject_release_rollback(
+            &install_root,
+            &binding.release_tag,
+            args.allow_verified_rollback,
+        )?;
+    }
+    let manual_repair = manual_stable_repair(&args, target, &install_root);
     let stashed = phase_atomic_stash(install_root.as_path(), &stash_path)?;
     sink.emit(InstallEvent::PhaseSucceeded {
         phase: InstallPhase::InitializeEnvironment,
@@ -2183,6 +2194,7 @@ pub async fn run(args: InstallArgs) -> Result<()> {
     }
     let mut result = match execute_real_install(
         &args,
+        manual_repair && stashed,
         target,
         channel,
         &install_root,
@@ -2434,6 +2446,33 @@ pub async fn run(args: InstallArgs) -> Result<()> {
     }
 
     Ok(())
+}
+
+pub(super) fn manual_stable_repair(
+    args: &InstallArgs,
+    target: InstallTarget,
+    root: &std::path::Path,
+) -> bool {
+    let Some(binding) = args.verified_asset_digests.as_ref() else {
+        return false;
+    };
+    if !binding.manual_apply
+        || args.channel != Channel::Stable
+        || !args.reuse_existing_license
+        || args.compatibility_canary
+        || args.allow_verified_rollback
+        || args.release_tag_override.as_deref() != Some(binding.release_tag.as_str())
+        || validate_release_tag(Channel::Stable, &binding.release_tag).is_err()
+    {
+        return false;
+    }
+    let cli = bin_dir_for(root).join(installed_binary_name(target, "focusa"));
+    let marker = root.join(".focusa-version");
+    [cli, marker.clone()].iter().all(|path| {
+        path.symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+    }) && std::fs::read_to_string(marker)
+        .is_ok_and(|tag| validate_release_tag(Channel::Stable, tag.trim()).is_ok())
 }
 
 // ----- Phase 1: License re-validation (focusa-112-license-revalidate) -----
@@ -4840,6 +4879,7 @@ struct RealInstallResult {
 /// Wraps the post-license phases into one async function for atomicity.
 async fn execute_real_install(
     args: &InstallArgs,
+    manual_repair: bool,
     target: InstallTarget,
     channel: Channel,
     install_root: &std::path::Path,
@@ -4854,7 +4894,12 @@ async fn execute_real_install(
         phase: InstallPhase::ValidateLicense,
         message: "Validating installation license".into(),
     });
-    let phase = phase_license(args, channel).await?;
+    // Repair authorizes software replacement only. Never mint or change a lease.
+    let phase = if manual_repair {
+        "manual_stable_repair_no_grant".to_string()
+    } else {
+        phase_license(args, channel).await?
+    };
     sink.emit(InstallEvent::PhaseSucceeded {
         phase: InstallPhase::ValidateLicense,
         detail: Some(phase.clone()),

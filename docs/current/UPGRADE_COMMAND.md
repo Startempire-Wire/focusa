@@ -30,6 +30,10 @@ focusa --json upgrade --dry-run
 - The installer path owns atomic stash and rollback, checksum verification, service rendering, authoritative-path promotion, and license-preserved behavior.
 - Failure output includes `failure_class=upgrade_failed`, `recovery_hint`, and next tools: `focusa recover --dry-run`, `focusa doctor --scope host`, and `focusa install --dry-run`.
 
+## Manual stable repair (source change, pending release)
+
+The manual canonical `focusa upgrade` and consent-checked `update apply` paths can replace an existing stable installation with a signed, manifest-bound stable release without changing its license. The installed CLI and version marker must both exist. Automatic updates, fresh installs, compatibility canaries, rollback and nonstable channels keep their existing checks. This does not unlock paid use or change the behavior of already installed older executables. Once published, run `bash install-focusa.sh --repair` using the official bootstrap and Cosign for older personal installations. It verifies the checksum signature against the exact release workflow tag, then runs the downloaded CLI rather than the blocked installed CLI. The upgrade verifies that same tag’s production manifest, provenance, deployment proof and asset digests before replacement.
+
 ## Acceptance proof
 
 - Implementation: `crates/focusa-cli/src/commands/upgrade.rs`

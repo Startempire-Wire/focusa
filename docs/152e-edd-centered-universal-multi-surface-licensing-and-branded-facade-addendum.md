@@ -1,4 +1,6 @@
 # Spec 152E — EDD-Centered Universal Multi-Surface Licensing and Branded Facade Addendum
+
+For Operator Lifetime machine, issuance and offline rules, [Spec 172 §14](172-focusa-spec152-license-type-and-surface-entitlement-governance-addendum.md#14-permanent-entitlement-and-bounded-credentials) supersedes conflicting limits here.
 **Status:** Required — release-blocking addendum to Specs 150A and 152/152A–D
 **Created:** 2026-08-05
 **Scope:** WPUIAI.com EDD authority, Focusa and UIAI products, branded websites, install gateways, official and source-built clients, CLI/agent activation, customer identity, payment, Evaluation, license delivery, device activation, signed leases, refunds, migration, and legacy retirement

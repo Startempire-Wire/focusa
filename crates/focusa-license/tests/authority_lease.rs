@@ -275,6 +275,135 @@ fn legacy_signed_lease_does_not_infer_operator_license_type() {
 }
 
 #[test]
+fn permanent_profiles_match_v2_contract_and_reject_term_or_seat_expansion() {
+    use sha2::{Digest, Sha256};
+    let contract: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../docs/contracts/spec172-operator-lifetime.v2.json"
+    ))
+    .unwrap();
+    assert_eq!(contract["schema"], "focusa.spec172.operator_lifetime.v2");
+    assert_eq!(contract["operator_seats"], 1);
+    assert!(contract["node_limit"].is_null());
+    let profiles = contract["products"].as_array().unwrap();
+    assert_eq!(profiles.len(), 4);
+    for profile in profiles {
+        let mut ctx = context("2050-01-01T00:00:00Z");
+        ctx.expected_product = profile[0].as_str().unwrap().into();
+        for case in [
+            "valid",
+            "subscription",
+            "evaluation",
+            "team",
+            "revoked",
+            "node_cap",
+        ] {
+            let lease = resign_lease(|p| {
+                p.product = ctx.expected_product.clone();
+                p.product_code = Some(profile[1].as_str().unwrap().into());
+                p.posture = Some(profile[2].as_str().unwrap().into());
+                p.features
+                    .insert(contract["feature"].as_str().unwrap().into(), true);
+                p.limits.insert("operator_seats".into(), 1);
+                match case {
+                    "subscription" => p.product_code = Some("monthly".into()),
+                    "evaluation" => p.posture = Some("evaluation".into()),
+                    "team" => {
+                        p.limits.insert("operator_seats".into(), 2);
+                    }
+                    "revoked" => p.status = AuthorityLeaseStatus::Revoked,
+                    "node_cap" => {
+                        p.limits.insert("node_limit".into(), 3);
+                    }
+                    _ => {}
+                }
+            });
+            let bytes = BASE64.decode(&lease.payload_b64).unwrap();
+            let digest = format!("sha256:{:x}", Sha256::digest(bytes));
+            let set = resign_key_set(|s| s.permanent_grant_digest = Some(digest));
+            let verifier = AuthorityLeaseVerifier::from_signed_key_set(
+                &set,
+                &root_keys(&vector()),
+                ctx.now,
+                Some(7),
+            )
+            .unwrap();
+            let result = verifier.verify_lease(&lease, &ctx);
+            if case == "valid" {
+                let verified = result.unwrap();
+                assert!(verified.permanent_local_right());
+                assert!(focusa_license::software_lease_current(&verified, ctx.now));
+            } else {
+                assert!(
+                    result.is_err(),
+                    "unexpected authorization: {profile} {case}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn permanent_bundle_requires_exact_root_commitment_and_device() {
+    use sha2::{Digest, Sha256};
+    let lease = resign_lease(|p| {
+        p.product_code = Some("focusa_uiai_operator_bundle_lifetime_v1".into());
+        p.posture = Some("bundle".into());
+        p.features.insert("focusa.local.permanent.v1".into(), true);
+        for feature in [
+            "uiai_hosted_capacity",
+            "uiai_paid_model_calls",
+            "uiai_premium_proxy",
+            "unknown",
+        ] {
+            p.features.insert(feature.into(), true);
+        }
+        p.limits.insert("operator_seats".into(), 1);
+        p.limits.insert("hosted_capacity".into(), 100);
+    });
+    let bytes = BASE64.decode(&lease.payload_b64).unwrap();
+    let digest = format!("sha256:{:x}", Sha256::digest(bytes));
+    let set = resign_key_set(|s| s.permanent_grant_digest = Some(digest));
+    let roots = root_keys(&vector());
+    let mut ctx = context("2050-01-01T00:00:00Z");
+    let verifier = AuthorityLeaseVerifier::from_signed_key_set(&set, &roots, ctx.now, Some(7))
+        .expect("root commitment remains verifiable offline");
+    let snapshot = verifier.verify_lease(&lease, &ctx).unwrap();
+    assert!(snapshot.permanent_local_right());
+    assert_eq!(snapshot.limit("operator_seats"), Some(1));
+    assert_eq!(snapshot.limit("hosted_capacity"), None);
+    assert_eq!(snapshot.limit("monthly_agent_turns"), None);
+    assert!(snapshot.feature_enabled("agent_runtime"));
+    for feature in [
+        "uiai_hosted_capacity",
+        "uiai_paid_model_calls",
+        "uiai_premium_proxy",
+        "unknown",
+    ] {
+        assert!(!snapshot.feature_enabled(feature));
+        assert!(!focusa_license::software_feature_enabled(
+            &snapshot, feature, ctx.now
+        ));
+    }
+    assert!(focusa_license::software_lease_current(&snapshot, ctx.now));
+    assert!(
+        verifier
+            .verify_lease(&vector().lease_envelope, &ctx)
+            .is_err()
+    );
+    ctx.expected_node_id = "another-device".into();
+    assert!(matches!(
+        verifier.verify_lease(&lease, &ctx),
+        Err(AuthorityVerificationError::WrongNode { .. })
+    ));
+    let ordinary = context("2026-08-03T00:00:00Z");
+    assert!(
+        self::verifier(&vector())
+            .verify_lease(&lease, &ordinary)
+            .is_err()
+    );
+}
+
+#[test]
 fn authority_golden_vector_verifies_byte_for_byte() {
     let vector = vector();
     let snapshot = verifier(&vector)

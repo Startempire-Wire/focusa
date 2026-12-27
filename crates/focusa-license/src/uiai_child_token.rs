@@ -147,14 +147,11 @@ impl UiaiChildTokenBroker {
         {
             return Err(UiaiChildTokenError::NonceReplay);
         }
-        if !request
-            .requested_features
-            .iter()
-            .all(|feature| uiai_grant.features.get(feature).copied().unwrap_or(false))
-            || request.requested_limits.iter().any(|(bucket, requested)| {
-                *requested == 0 || *requested > uiai_grant.limits.get(bucket).copied().unwrap_or(0)
-            })
-        {
+        if !scope_granted(
+            uiai_grant,
+            &request.requested_features,
+            &request.requested_limits,
+        ) {
             return Err(UiaiChildTokenError::ScopeNotGranted);
         }
         Ok(())
@@ -188,7 +185,10 @@ impl UiaiChildTokenBroker {
         let uiai_bound = entitlement_bound(uiai_grant).unwrap_or(now);
         if envelope.issued_at > now
             || envelope.expires_at <= now
-            || envelope.expires_at > now + Duration::minutes(UIAI_CHILD_TOKEN_MAX_TTL_MINUTES)
+            || envelope
+                .expires_at
+                .signed_duration_since(envelope.issued_at)
+                > Duration::minutes(UIAI_CHILD_TOKEN_MAX_TTL_MINUTES)
             || envelope.expires_at > parent_bound
             || envelope.expires_at > uiai_bound
         {
@@ -307,10 +307,8 @@ impl UiaiChildTokenBroker {
         {
             return None;
         }
-        if !cached
-            .features
-            .iter()
-            .all(|feature| uiai_grant.features.get(feature).copied().unwrap_or(false))
+        if !same_evidence_account(focusa_parent, uiai_grant)
+            || !scope_granted(uiai_grant, &cached.features, &cached.limits)
         {
             return None;
         }
@@ -809,10 +807,26 @@ pub fn resolve_uiai_capability(
 
 fn entitlement_bound(snapshot: &EntitlementSnapshot) -> Option<DateTime<Utc>> {
     match snapshot.state {
+        EntitlementState::Active if snapshot.permanent_local_right() => {
+            Some(DateTime::<Utc>::MAX_UTC)
+        }
         EntitlementState::Active => snapshot.expires_at,
         EntitlementState::OfflineGrace => snapshot.offline_grace_until,
         EntitlementState::Unactivated | EntitlementState::RecoveryOnly => None,
     }
+}
+
+fn scope_granted(
+    grant: &EntitlementSnapshot,
+    features: &BTreeSet<String>,
+    limits: &BTreeMap<String, u64>,
+) -> bool {
+    features
+        .iter()
+        .all(|feature| grant.features.get(feature) == Some(&true))
+        && limits.iter().all(|(bucket, requested)| {
+            *requested > 0 && *requested <= grant.limits.get(bucket).copied().unwrap_or(0)
+        })
 }
 
 /// Same-account evidence check: when either snapshot carries a lease
@@ -846,7 +860,10 @@ fn active_bound(
             .as_deref()
             .is_some_and(|value| value.starts_with("sha256:"))
         && match snapshot.state {
-            EntitlementState::Active => snapshot.expires_at.is_some_and(|expiry| expiry > now),
+            EntitlementState::Active => {
+                snapshot.permanent_local_right()
+                    || snapshot.expires_at.is_some_and(|expiry| expiry > now)
+            }
             EntitlementState::OfflineGrace => snapshot
                 .offline_grace_until
                 .is_some_and(|expiry| expiry > now),
@@ -1435,6 +1452,53 @@ mod tests {
             issued_at: now,
             expires_at: now + Duration::minutes(UIAI_CHILD_TOKEN_MAX_TTL_MINUTES),
         };
+        // Permanent local rights do not change the lifetime of delegated credentials.
+        let mut parent = focusa.clone();
+        let mut engine = grant.clone();
+        for snapshot in [&mut parent, &mut engine] {
+            snapshot.product_code = Some("focusa_uiai_operator_bundle_lifetime_v1".into());
+            snapshot.posture = Some("bundle".into());
+            snapshot.expires_at = None;
+            snapshot
+                .features
+                .insert("focusa.local.permanent.v1".into(), true);
+            assert!(snapshot.permanent_local_right());
+        }
+        let mut permanent_broker = UiaiChildTokenBroker::default();
+        let mut metered = request.clone();
+        metered.requested_limits.insert("hosted_capacity".into(), 1);
+        assert!(matches!(
+            permanent_broker.validate_request(&metered, &parent, &engine, now),
+            Err(UiaiChildTokenError::ScopeNotGranted)
+        ));
+        // A delayed delivery must not restart the credential lifetime.
+        let mut delayed = envelope.clone();
+        delayed.issued_at -= Duration::seconds(1);
+        assert!(matches!(
+            permanent_broker.accept_authority_token(&request, &parent, &engine, delayed, now),
+            Err(UiaiChildTokenError::InvalidExpiry)
+        ));
+        let mut extended = envelope.clone();
+        extended.expires_at += Duration::seconds(1);
+        assert!(matches!(
+            permanent_broker.accept_authority_token(&request, &parent, &engine, extended, now),
+            Err(UiaiChildTokenError::InvalidExpiry)
+        ));
+        permanent_broker
+            .accept_authority_token(&request, &parent, &engine, envelope.clone(), now)
+            .expect("bounded token remains usable");
+        assert!(
+            permanent_broker
+                .authorized_cached_token("aud-focusa", &parent, &engine, envelope.expires_at)
+                .is_none()
+        );
+        for op in ["premium_proxy", "hosted_capacity", "paid_model_calls"] {
+            assert!(matches!(
+                resolve_uiai_operation_capability(op, Some(&parent), Some(&engine), 0, now),
+                Ok(UiaiCapabilityDecision::Denied(_))
+            ));
+        }
+
         let receipt = broker
             .accept_authority_token(&request, &focusa, &grant, envelope, now)
             .expect("authority token accepted");
@@ -1446,6 +1510,31 @@ mod tests {
                 .authorized_cached_token("aud-focusa", &focusa, &grant, now)
                 .is_some()
         );
+
+        let mut other = grant.clone();
+        other.subject_id = Some("other-account".into());
+        assert!(
+            broker
+                .authorized_cached_token("aud-focusa", &focusa, &other, now)
+                .is_none()
+        );
+        broker
+            .cache
+            .get_mut("aud-focusa")
+            .unwrap()
+            .limits
+            .insert("hosted_capacity".into(), 1);
+        assert!(
+            broker
+                .authorized_cached_token("aud-focusa", &focusa, &grant, now)
+                .is_none()
+        );
+        broker
+            .cache
+            .get_mut("aud-focusa")
+            .unwrap()
+            .limits
+            .remove("hosted_capacity");
 
         // Stale parent (sequence advanced): cached token is rejected.
         let mut advanced = focusa.clone();

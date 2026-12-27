@@ -46,7 +46,7 @@ for needle in \
 done
 rg -n -F '#[command(name = "focusa-session-runner", version)]' "$RUNNER" >/dev/null || fail "session runner lacks Unix --version contract"
 rg -n -F 'focusa-session-runner {}' "$RUNNER" >/dev/null || fail "session runner lacks non-Unix --version contract"
-rg -n -F -- '--system-install is supported only for the Linux authoritative /usr/local/bin surface' "$INSTALL" >/dev/null \
+rg -n -F -- '!args.system_install || (target == InstallTarget::Linux && cfg!(target_os = "linux"))' "$INSTALL" >/dev/null \
   || fail "explicit system-install bridge is not Linux fail-closed"
 rg -n -F '#[arg(long)]' "$INSTALL" >/dev/null || fail "system-install bridge is not CLI-addressable"
 rg -n -F '/usr/local/bin/{focusa,focusa-daemon,focusa-tui,focusa-session-runner} (transactional promotion; user links retained)' "$INSTALL" >/dev/null \

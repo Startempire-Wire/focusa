@@ -212,6 +212,9 @@ struct UpdateInventoryEnvelope {
 
 #[derive(Debug, Serialize)]
 struct UpdatePlanEnvelope {
+    // Set only by the consent-checked apply command, never by plan input.
+    #[serde(skip)]
+    manual_apply: bool,
     schema: &'static str,
     status: &'static str,
     read_only: bool,
@@ -686,6 +689,7 @@ pub async fn run(cmd: UpdateCmd, json_mode: bool) -> anyhow::Result<()> {
                 apply.recovery_hint = "Enable an entitled automatic policy or run a separately authorized manual apply.".into();
             }
             if apply.consent.effective && apply.plan.apply_allowed {
+                apply.plan.manual_apply = !automatic && apply.plan.channel == "stable";
                 match execute_verified_apply(&apply.plan).await {
                     Ok(promoted) => {
                         let changed = !promoted.is_empty();
@@ -1178,6 +1182,7 @@ fn build_update_plan(inventory: UpdateInventoryEnvelope) -> UpdatePlanEnvelope {
     let prompt_mode = inventory.policy.mode.clone();
     let prompt_required = !matches!(prompt_mode.as_str(), "automatic");
     UpdatePlanEnvelope {
+        manual_apply: false,
         schema: "focusa.update_plan.v1",
         status: "planned_read_only",
         read_only: true,
@@ -2341,13 +2346,14 @@ async fn execute_manifest_bound_apply(
         compatibility_canary_root.is_some(),
         false,
     );
-    args.verified_asset_digests = Some(
-        plan.latest
-            .trust
-            .candidate_asset_digests
-            .clone()
-            .context("manifest-bound install lacks authenticated asset digests")?,
-    );
+    let mut digests = plan
+        .latest
+        .trust
+        .candidate_asset_digests
+        .clone()
+        .context("manifest-bound install lacks authenticated asset digests")?;
+    digests.manual_apply = plan.manual_apply && compatibility_canary_root.is_none();
+    args.verified_asset_digests = Some(digests);
     let journal = state.join("update-journal.json");
     match crate::commands::install::run(args).await {
         Ok(()) => {
@@ -3278,6 +3284,35 @@ fn unresolved_latest(version: String, source: &str) -> LatestVersion {
         },
         assets: Vec::new(),
     }
+}
+
+/// A manual upgrade must use the same production verifier as update apply,
+/// not an environment-supplied version hint or an unsigned checksums file.
+pub(super) async fn verified_stable_upgrade(
+    tag: &str,
+) -> anyhow::Result<crate::commands::install::VerifiedInstallDigests> {
+    const REPO: &str = "Startempire-Wire/focusa";
+    anyhow::ensure!(
+        github_repo() == REPO,
+        "stable repair requires the canonical repository"
+    );
+    let latest = resolve_latest_github("stable", Some(tag), &[], None).await?;
+    anyhow::ensure!(
+        latest.tag == tag
+            && latest.github_repo == REPO
+            && latest.eligibility_status == "eligible_signed_manifest"
+            && latest.trust.production_apply_authorized
+            && latest.trust.blockers.is_empty()
+            && latest.trust.compatibility_canary_root.is_none(),
+        "stable repair requires a trusted production release for {tag}: {:?}",
+        latest.trust.blockers
+    );
+    let mut binding = latest
+        .trust
+        .candidate_asset_digests
+        .context("missing release digests")?;
+    binding.manual_apply = true;
+    Ok(binding)
 }
 
 async fn resolve_latest_github(
@@ -4706,6 +4741,41 @@ mod tests {
             assert!(validate_canary_mutation_target(&root, &root.join("escape-link")).is_err());
         }
         std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn manual_stable_repair_requires_existing_install_and_signed_manual_apply() {
+        use crate::commands::install::{
+            Channel, InstallTarget, VerifiedInstallDigests, manual_stable_repair,
+        };
+        let root = std::env::temp_dir().join(format!("repair-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        let target = InstallTarget::Darwin;
+        let tag = "v0.9.212";
+        let mut args =
+            exact_release_install_args(tag, "Startempire-Wire/focusa", false, false, false);
+        let mut signed = VerifiedInstallDigests::from_verified_release(
+            tag.into(),
+            [("focusa".to_owned(), "a".repeat(64))].into(),
+        );
+        signed.manual_apply = true;
+        args.verified_asset_digests = Some(signed.clone());
+        assert!(!manual_stable_repair(&args, target, &root));
+        std::fs::write(root.join(".focusa-version"), "v0.9.207\n").unwrap();
+        assert!(!manual_stable_repair(&args, target, &root));
+        std::fs::write(root.join("bin/focusa"), b"installed").unwrap();
+        assert!(manual_stable_repair(&args, target, &root));
+        for channel in [Channel::Preview, Channel::Nightly] {
+            args.channel = channel;
+            assert!(!manual_stable_repair(&args, target, &root));
+        }
+        args.channel = Channel::Stable;
+        signed.manual_apply = false;
+        args.verified_asset_digests = Some(signed);
+        assert!(!manual_stable_repair(&args, target, &root));
+        args.verified_asset_digests = None;
+        assert!(!manual_stable_repair(&args, target, &root));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

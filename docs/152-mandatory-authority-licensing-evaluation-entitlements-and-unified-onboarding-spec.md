@@ -1,5 +1,7 @@
 # Spec 152 — Mandatory Authority-Issued Licensing, Evaluation Entitlements, and Unified Product Onboarding
 
+For Operator Lifetime machine, issuance and offline rules, [Spec 172 §14](172-focusa-spec152-license-type-and-surface-entitlement-governance-addendum.md#14-permanent-entitlement-and-bounded-credentials) supersedes conflicting limits here.
+
 **Status:** Proposed — release-blocking before the next customer/evaluator distribution cut  
 **Created:** 2026-08-01  
 **Scope:** Focusa, official Focusa installers and binaries, Focusa menubar onboarding, and the shared entitlement boundary with UIAI Engine  

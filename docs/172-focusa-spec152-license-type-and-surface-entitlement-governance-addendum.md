@@ -42,7 +42,7 @@ A **License Type** is a named model inside a product. It declares included capab
 
 ### 2.3 Term
 
-A **Term** describes duration. `lifetime` means the entitlement does not expire through passage of time. It does not make authentication credentials, signed device leases, support obligations, hosted resources, or platform compatibility perpetual.
+A **Term** describes duration. `lifetime` means the entitlement does not expire through passage of time. It does not make authentication credentials, delegated tokens, support obligations, hosted resources, or platform compatibility perpetual.
 
 ### 2.4 Capability family
 
@@ -212,9 +212,9 @@ It does not include unlimited hosted compute, paid proxies, third-party API cons
 The initial safe baseline is:
 
 - one verified human operator seat per License Type;
-- up to three registered operator nodes;
+- unlimited personal machines, with verified ownership at enrollment;
 - CLI, TUI, Pi, menubar, Focusa Desktop, Cockpit, and other approved clients on the same node do not consume separate nodes;
-- the Bundle uses the same three registered operator-node identities for both products rather than creating six unrelated activations.
+- the Bundle shares operator identity across both products. Enrolling, replacing or recovering a machine never consumes another license.
 
 A later team or enterprise License Type may change seat and node limits. Role authorization and multi-operator identity remain independent of entitlement.
 
@@ -396,9 +396,11 @@ A paid license never grants operator identity, role, cognitive authority, Workpo
 
 ## 14. Permanent entitlement and bounded credentials
 
-A lifetime entitlement does not require a non-expiring device credential. Signed access assertions and device leases MAY have bounded refresh windows so that refund, chargeback, revoke, lost-device response, key rotation, and higher authority sequence propagate safely.
+This section supersedes conflicting machine and refresh limits for Operator Lifetime v1 only. The bundle is capped at 50 distinct licenses, not activations. Allocate once per verified purchase, transactionally and idempotently, before issuance. Exclude duplicate/test records. Deny a 51st allocation even under concurrency. Reissuance reuses the allocation; preserve revoked history.
 
-Offline Grace remains bounded and cannot expand products, capability families, seats, nodes, or limits. Credential expiry does not destroy the underlying lifetime entitlement; successful verified recovery can issue a replacement lease.
+`focusa.bundle_order_policy.v2` uses `node_limit: null` for unlimited personal machines. Retain historical v1 records unchanged. A permanent software grant binds one subject, device and product, one operator seat, no node limit and signed `focusa.local.permanent.v1: true`. The root-signed key set must contain `permanent_grant_digest` equal to `sha256:` plus the lowercase SHA-256 of the exact signed lease payload bytes. Verify both signatures, key validity at issuance, current not-before, ownership, product, revocation and sequence. Only this exact grant survives signing metadata and lease expiry offline. No clock-based renewal, reinstall, key re-entry or repurchase is required. Migrate verified existing purchases automatically using authenticated device evidence, preserving old signed history until replacement verifies.
+
+An offline device cannot learn new revocations. Apply verified refund or revocation information when received. Authentication, subscriptions, evaluations, hosted services, paid compute and short-lived child credentials never inherit permanence. Manual signed stable recovery grants no commercial rights.
 
 ---
 

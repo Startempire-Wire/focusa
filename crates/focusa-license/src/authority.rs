@@ -52,6 +52,9 @@ pub struct AuthorityKeySet {
     pub issued_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
     pub keys: Vec<AuthorityPublicKey>,
+    /// Root-signed commitment to exactly one permanent grant, never a whole signing key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permanent_grant_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,7 +136,40 @@ pub struct EntitlementSnapshot {
     pub recovery_reason: Option<String>,
 }
 
+const PERMANENT_RIGHT: &str = "focusa.local.permanent.v1";
+
+fn permanent_software_feature(name: &str) -> bool {
+    matches!(
+        name,
+        PERMANENT_RIGHT
+            | "base_focusa"
+            | "base_uiai"
+            | "agent_runtime"
+            | "mission_canvas"
+            | "automation"
+            | "team_remote"
+            | "release_proof"
+            | "premium_updates"
+            | "focusa.install.channel.stable"
+            | "uiai.engine.core"
+    ) || crate::entitlement_policy::registered_software_feature_ids().any(|id| id == name)
+        || crate::uiai_child_token::SPEC172_UIAI_PAID_FAMILY_FEATURES.contains(&name)
+}
+
 impl EntitlementSnapshot {
+    pub fn permanent_local_right(&self) -> bool {
+        self.state == EntitlementState::Active
+            && crate::entitlement_policy::lifetime_operator_grant(
+                &self.product,
+                self.product_code.as_deref().unwrap_or_default(),
+                self.posture.as_deref().unwrap_or_default(),
+            )
+            .is_some()
+            && self.expires_at.is_none()
+            && self.offline_grace_until.is_none()
+            && self.features.get(PERMANENT_RIGHT) == Some(&true)
+    }
+
     pub fn unactivated(product: impl Into<String>, node_id: impl Into<String>) -> Self {
         Self {
             state: EntitlementState::Unactivated,
@@ -249,7 +285,7 @@ impl AuthorityLeaseVerifier {
         let (payload_bytes, key_set) =
             verify_and_parse::<AuthorityKeySet>(envelope, root, KEY_SET_DOMAIN, KEY_SET_SCHEMA)?;
         let _ = payload_bytes;
-        if key_set.expires_at < now {
+        if key_set.expires_at < now && key_set.permanent_grant_digest.is_none() {
             return Err(AuthorityVerificationError::ExpiredKeySet);
         }
         if minimum_sequence.is_some_and(|minimum| key_set.sequence < minimum) {
@@ -289,13 +325,14 @@ impl AuthorityLeaseVerifier {
         if key.status == AuthorityKeyStatus::Revoked {
             return Err(AuthorityVerificationError::RevokedKey(key.key_id.clone()));
         }
-        if context.now < key.not_before || context.now > key.not_after {
+        let digest = self.key_set.permanent_grant_digest.as_deref();
+        if context.now < key.not_before || (digest.is_none() && context.now > key.not_after) {
             return Err(AuthorityVerificationError::KeyOutsideValidity(
                 key.key_id.clone(),
             ));
         }
         let verifying_key = decode_verifying_key(&key.public_key_b64)?;
-        let (payload_bytes, payload) = verify_and_parse::<AuthorityLeasePayload>(
+        let (payload_bytes, mut payload) = verify_and_parse::<AuthorityLeasePayload>(
             envelope,
             &verifying_key,
             LEASE_DOMAIN,
@@ -338,7 +375,42 @@ impl AuthorityLeaseVerifier {
         if context.now < payload.not_before {
             return Err(AuthorityVerificationError::NotYetValid);
         }
-        let state = if context.now <= payload.expires_at {
+        let lease_digest = format!("sha256:{:x}", Sha256::digest(&payload_bytes));
+        let permanent = payload.features.get(PERMANENT_RIGHT) == Some(&true);
+        // A dated key alone may never create a perpetual grant. The trusted root
+        // must also attest these exact bytes while the delegated key is valid.
+        if permanent || digest.is_some() {
+            if !permanent
+                || digest != Some(lease_digest.as_str())
+                || crate::entitlement_policy::lifetime_operator_grant(
+                    &payload.product,
+                    payload.product_code.as_deref().unwrap_or_default(),
+                    payload.posture.as_deref().unwrap_or_default(),
+                )
+                .is_none()
+                || payload.subject_id.is_empty()
+                || payload.node_id.is_empty()
+                || payload.limits.get("operator_seats") != Some(&1)
+                || payload.limits.contains_key("node_limit")
+                || payload.issued_at < key.not_before
+                || payload.issued_at > key.not_after
+                || payload.issued_at < self.key_set.issued_at
+                || payload.issued_at > self.key_set.expires_at
+                || payload.issued_at > context.now
+            {
+                return Err(AuthorityVerificationError::InvalidPayload);
+            }
+            // Only local software claims may survive the dated envelope. Keep
+            // explicit denials, including denials of legacy feature aliases.
+            // Never convert metered allowances into perpetual capacity.
+            payload
+                .limits
+                .retain(|bucket, _| bucket == "operator_seats");
+            payload
+                .features
+                .retain(|name, enabled| !*enabled || permanent_software_feature(name));
+        }
+        let state = if permanent || context.now <= payload.expires_at {
             EntitlementState::Active
         } else if payload
             .offline_grace_until
@@ -348,7 +420,6 @@ impl AuthorityLeaseVerifier {
         } else {
             return Err(AuthorityVerificationError::Expired);
         };
-        let lease_digest = format!("sha256:{:x}", Sha256::digest(&payload_bytes));
         Ok(EntitlementSnapshot {
             state,
             product: payload.product,
@@ -359,8 +430,12 @@ impl AuthorityLeaseVerifier {
             lease_id: Some(payload.lease_id),
             sequence: Some(payload.sequence),
             lease_digest: Some(lease_digest),
-            expires_at: Some(payload.expires_at),
-            offline_grace_until: payload.offline_grace_until,
+            expires_at: (!permanent).then_some(payload.expires_at),
+            offline_grace_until: if permanent {
+                None
+            } else {
+                payload.offline_grace_until
+            },
             features: payload.features,
             limits: payload.limits,
             recovery_reason: None,

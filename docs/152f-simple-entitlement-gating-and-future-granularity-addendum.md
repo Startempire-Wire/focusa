@@ -1,5 +1,7 @@
 # Spec 152F — Simple Entitlement Gating and Future Granularity Addendum
 
+For Operator Lifetime machine, issuance and offline rules, [Spec 172 §14](172-focusa-spec152-license-type-and-surface-entitlement-governance-addendum.md#14-permanent-entitlement-and-bounded-credentials) supersedes conflicting limits here.
+
 **Status:** Normative licensing policy for the `v0.9.144` correction train; implementation accepted with receipts (see docs/evidence/spec152f/focusa-vbcqu.20.14.52-acceptance.txt); stable release and publication remain forbidden until Spec 152E final closure (focusa-vbcqu.20.13.63) and REL.4–REL.7 close truthfully
 **Extends:** Spec 152, Spec 152A–E, and Spec 150A
 **Does not weaken:** EDD authority, verified-mailbox requirements, signed runtime leases, refunds, revocation, node binding, sequence monotonicity, or recovery availability

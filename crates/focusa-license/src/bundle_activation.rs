@@ -9,8 +9,7 @@
 //! `uiai_operator_lifetime_v1`). It uses one verified account, one EDD order,
 //! and one canonical human-facing EDD Software Licensing key; the signed
 //! lease/child-token system carries explicit Focusa and UIAI product grants
-//! on the SAME shared operator node identities (three shared nodes — never
-//! six unrelated activations). There is no third independent feature catalog
+//! on the SAME shared operator node identities (unlimited personal machines). There is no third independent feature catalog
 //! and future products never enter the bundle automatically.
 //!
 //! Orchestration is atomic-or-typed-partial: a bundle purchase either
@@ -35,18 +34,18 @@ use crate::uiai_activation::{
 };
 
 pub const BUNDLE_ACTIVATION_SCHEMA: &str = "focusa.bundle_activation_contract.v1";
-pub const BUNDLE_ORDER_POLICY_SCHEMA: &str = "focusa.bundle_order_policy.v1";
+pub const BUNDLE_ORDER_POLICY_SCHEMA: &str = "focusa.bundle_order_policy.v2";
 pub const BUNDLE_PARTIAL_SCHEMA: &str = "focusa.bundle_partial_activation.v1";
 
 /// Frozen server-owned bundle policy (Spec 172 §4.1, §9; frozen registry
 /// `docs/contracts/spec152e-edd-product-registry.v1.json` bundle offer:
-/// price 1254.60, one operator seat, three shared operator nodes, exact
+/// price 1254.60, one operator seat, unlimited personal machines, exact
 /// union, whole-order refunds only, no third feature catalog).
 pub const BUNDLE_PRICE_USD: &str = "1254.60";
 pub const BUNDLE_PRICE_MINOR_UNITS: u64 = 125_460;
 pub const BUNDLE_PRICE_AUTHORITY: &str = "spec172_server_owned";
 pub const BUNDLE_GRANT_COMPOSITION: &str = "exact_union";
-pub const BUNDLE_NODE_LIMIT: u32 = 3;
+pub const BUNDLE_NODE_LIMIT: Option<u32> = None;
 pub const BUNDLE_NODE_SET: &str = "operator_shared_v1";
 pub const BUNDLE_OPERATOR_SEATS: u32 = 1;
 pub const BUNDLE_REFUND_POLICY: &str = "whole_order_30_days";
@@ -73,7 +72,7 @@ pub struct BundleOrderPolicy {
     pub price_minor_units: u64,
     pub price_authority: String,
     pub operator_seats: u32,
-    pub node_limit: u32,
+    pub node_limit: Option<u32>,
     pub node_set: String,
     pub license_duration: String,
     pub one_edd_order: bool,
@@ -152,7 +151,7 @@ pub struct BundleActivationProjection {
     pub focusa: BundleGrantProjection,
     pub uiai_engine: BundleGrantProjection,
     /// The shared operator-node identities both products bind to (Spec 172
-    /// §7.3: three shared nodes, never six unrelated activations). At
+    /// §7.3: one operator, unlimited personal machines). At
     /// activation time this is the current shared node; the adapter enforces
     /// that both grants bind the same identity.
     pub shared_node_identities: Vec<String>,
@@ -413,7 +412,10 @@ fn grant_active_bound(snapshot: &EntitlementSnapshot, now: DateTime<Utc>) -> boo
             .as_deref()
             .is_some_and(|value| value.starts_with("sha256:"))
         && match snapshot.state {
-            EntitlementState::Active => snapshot.expires_at.is_some_and(|expiry| expiry > now),
+            EntitlementState::Active => {
+                snapshot.permanent_local_right()
+                    || snapshot.expires_at.is_some_and(|expiry| expiry > now)
+            }
             EntitlementState::OfflineGrace => snapshot
                 .offline_grace_until
                 .is_some_and(|expiry| expiry > now),
@@ -464,7 +466,9 @@ mod tests {
         assert_eq!(policy.price_minor_units, 125_460);
         assert_eq!(policy.grant_composition, "exact_union");
         assert_eq!(policy.operator_seats, 1);
-        assert_eq!(policy.node_limit, 3);
+        assert_eq!(policy.node_limit, None);
+        assert_eq!(policy.schema, "focusa.bundle_order_policy.v2");
+        assert!(serde_json::to_value(&policy).unwrap()["node_limit"].is_null());
         assert_eq!(policy.node_set, "operator_shared_v1");
         assert!(policy.one_edd_order && policy.one_human_key);
         assert!(!policy.component_refunds_allowed);

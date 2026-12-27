@@ -333,7 +333,7 @@ fn spec172_runtime_policy_operator_types_and_bundle_are_exact_union() {
     assert_eq!(focusa.version, LicenseTypeVersion::V1);
     assert_eq!(focusa.sale_status, SaleStatus::ApprovedNotYetEnabled);
     assert_eq!(focusa.operator_seats, OperatorSeats::One);
-    assert_eq!(focusa.node_limit, SharedNodeLimit::OperatorSharedV1Three);
+    assert_eq!(focusa.node_limit, SharedNodeLimit::UnlimitedPersonal);
     assert_eq!(focusa.local_resource, ResourceRight::LocalIncluded);
     assert_eq!(focusa.hosted_resource, ResourceRight::HostedExcluded);
 
@@ -740,9 +740,18 @@ fn spec172_runtime_policy_dynamic_tool_and_generated_ui_fail_closed() {
 
 #[test]
 fn spec172_runtime_policy_node_seat_and_resource_limits_are_authority_only() {
-    // One operator seat per License Type; up to three registered operator
-    // nodes; CLI/TUI/Pi/menubar/Desktop/Cockpit on the same node do not
-    // consume separate nodes; the Bundle shares the same three nodes.
+    // Legacy policy still decodes; newly resolved rights are single-seat, not machine-limited.
+    for grant in [
+        LicenseTypeGrant::focusa_operator_v1(),
+        LicenseTypeGrant::uiai_operator_v1(),
+    ] {
+        assert_eq!(grant.operator_seats, OperatorSeats::One);
+        assert_eq!(grant.node_limit, SharedNodeLimit::UnlimitedPersonal);
+        assert_eq!(
+            serde_json::to_value(grant.node_limit).unwrap(),
+            "unlimited_personal"
+        );
+    }
     assert_eq!(serde_json::to_value(OperatorSeats::One).unwrap(), "one");
     assert_eq!(
         serde_json::to_value(SharedNodeLimit::OperatorSharedV1Three).unwrap(),

@@ -94,6 +94,16 @@ pub async fn run(json_output: bool, args: UpgradeArgs) -> anyhow::Result<()> {
         return Ok(());
     }
 
+    let verified_asset_digests = if args.channel == Channel::Stable
+        && repo == "Startempire-Wire/focusa"
+        && args.license_key.is_none()
+        && !args.eval
+        && std::env::var_os("INVOCATION_ID").is_none()
+    {
+        Some(super::update::verified_stable_upgrade(&resolved.tag).await?)
+    } else {
+        None
+    };
     let install_args = InstallArgs {
         target: InstallTarget::Auto,
         channel: args.channel,
@@ -112,7 +122,7 @@ pub async fn run(json_output: bool, args: UpgradeArgs) -> anyhow::Result<()> {
         release_tag_override: Some(resolved.tag.clone()),
         allow_verified_rollback: false,
         compatibility_canary: false,
-        verified_asset_digests: None,
+        verified_asset_digests,
         system_install,
         persist_path: args.persist_path,
         no_persist_path: args.no_persist_path,

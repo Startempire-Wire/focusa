@@ -637,7 +637,9 @@ pub enum OperatorSeats {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SharedNodeLimit {
+    /// Historical serialized policy only.
     OperatorSharedV1Three,
+    UnlimitedPersonal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -674,7 +676,7 @@ impl LicenseTypeGrant {
             version: LicenseTypeVersion::V1,
             sale_status: SaleStatus::ApprovedNotYetEnabled,
             operator_seats: OperatorSeats::One,
-            node_limit: SharedNodeLimit::OperatorSharedV1Three,
+            node_limit: SharedNodeLimit::UnlimitedPersonal,
             local_resource: ResourceRight::LocalIncluded,
             hosted_resource: ResourceRight::HostedExcluded,
         }
@@ -1789,10 +1791,7 @@ pub fn software_lease_current(
         EntitlementState::OfflineGrace => snapshot.offline_grace_until,
         _ => None,
     };
-    let Some(valid_until) = valid_until else {
-        return false;
-    };
-    !(now > valid_until
+    !(valid_until.map_or_else(|| !snapshot.permanent_local_right(), |end| now > end)
         || snapshot.sequence.is_none_or(|sequence| sequence == 0)
         || snapshot.lease_id.as_deref().is_none_or(str::is_empty)
         || snapshot.lease_digest.as_deref().is_none_or(str::is_empty))
@@ -1812,20 +1811,28 @@ fn full_software_grant(
     if !software_lease_current(snapshot, now) {
         return None;
     }
-    match (
-        snapshot.product.as_str(),
-        snapshot.product_code.as_deref()?,
-        snapshot.posture.as_deref()?,
-    ) {
+    let code = snapshot.product_code.as_deref()?;
+    let posture = snapshot.posture.as_deref()?;
+    if code == "focusa_developer" && posture == "developer" && snapshot.product == "focusa" {
+        return Some(FullSoftwareGrant::DeveloperFocusa);
+    }
+    lifetime_operator_grant(&snapshot.product, code, posture).map(FullSoftwareGrant::Operator)
+}
+
+pub(crate) fn lifetime_operator_grant(
+    product: &str,
+    code: &str,
+    posture: &str,
+) -> Option<LicenseTypeGrant> {
+    match (product, code, posture) {
         ("focusa", "focusa_operator_lifetime_v1", "paid")
-        | ("focusa", "focusa_uiai_operator_bundle_lifetime_v1", "bundle") => Some(
-            FullSoftwareGrant::Operator(LicenseTypeGrant::focusa_operator_v1()),
-        ),
+        | ("focusa", "focusa_uiai_operator_bundle_lifetime_v1", "bundle") => {
+            Some(LicenseTypeGrant::focusa_operator_v1())
+        }
         ("uiai-engine", "uiai_operator_lifetime_v1", "paid")
-        | ("uiai-engine", "focusa_uiai_operator_bundle_lifetime_v1", "bundle") => Some(
-            FullSoftwareGrant::Operator(LicenseTypeGrant::uiai_operator_v1()),
-        ),
-        ("focusa", "focusa_developer", "developer") => Some(FullSoftwareGrant::DeveloperFocusa),
+        | ("uiai-engine", "focusa_uiai_operator_bundle_lifetime_v1", "bundle") => {
+            Some(LicenseTypeGrant::uiai_operator_v1())
+        }
         _ => None,
     }
 }

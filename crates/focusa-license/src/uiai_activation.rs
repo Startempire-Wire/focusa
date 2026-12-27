@@ -227,7 +227,10 @@ fn grant_active_bound(snapshot: &EntitlementSnapshot, now: DateTime<Utc>) -> boo
             .as_deref()
             .is_some_and(|value| value.starts_with("sha256:"))
         && match snapshot.state {
-            EntitlementState::Active => snapshot.expires_at.is_some_and(|expiry| expiry > now),
+            EntitlementState::Active => {
+                snapshot.permanent_local_right()
+                    || snapshot.expires_at.is_some_and(|expiry| expiry > now)
+            }
             EntitlementState::OfflineGrace => snapshot
                 .offline_grace_until
                 .is_some_and(|expiry| expiry > now),

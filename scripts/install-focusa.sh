@@ -21,6 +21,7 @@ INSTALL_DEPS=1
 ASSUME_YES=0
 NO_SERVICE=0
 SYSTEM_INSTALL=0
+REPAIR=0
 UNINSTALL=0
 PURGE_DATA=0
 
@@ -44,6 +45,7 @@ Usage: install-focusa.sh [options]
   --assume-yes             approve dependency installation
   --no-service             skip service registration
   --system-install         atomically promote a verified Linux install to /usr/local/bin
+  --repair                 use signed stable upgrade for an existing personal install
   --uninstall              delegate preserve-by-default uninstall
   --purge-data             purge only with --uninstall and separate confirmation
   -h, --help               show this help
@@ -90,6 +92,7 @@ for arg in "$@"; do
     --assume-yes) ASSUME_YES=1 ;;
     --no-service) NO_SERVICE=1 ;;
     --system-install) SYSTEM_INSTALL=1 ;;
+    --repair) REPAIR=1 ;;
     --uninstall) UNINSTALL=1 ;;
     --purge-data) PURGE_DATA=1 ;;
     --license-key=*|--email=*|--registry=*)
@@ -106,6 +109,14 @@ case "$CHANNEL" in
 esac
 [ "$PURGE_DATA" = 0 ] || [ "$UNINSTALL" = 1 ] || usage_die "--purge-data requires --uninstall"
 
+if [ "$REPAIR" = 1 ]; then
+  [ "$CHANNEL" = stable ] && [ "$GITHUB_REPO" = Startempire-Wire/focusa ] &&
+    [ -z "$RELEASE_BASE_URL" ] && [ "$TARGET_INPUT" = auto ] &&
+    [ "$UNINSTALL$EVAL$ACCEPT_LICENSE$SYSTEM_INSTALL$ASSUME_YES" = 00000 ] ||
+    usage_die "--repair requires a canonical, personal stable upgrade without activation flags"
+  [ -x "$HOME/.focusa/bin/focusa" ] && [ -s "$HOME/.focusa/.focusa-version" ] ||
+    die "--repair requires an existing installation"
+fi
 if [ "$UNINSTALL" = 1 ]; then
   # Prefer the canonical install location so delegated uninstall runs the
   # preserved binary (Spec 132 public uninstall preservation test).
@@ -160,6 +171,10 @@ if [ "$SYSTEM_INSTALL" = 1 ] && [ "$RUST_TARGET" != linux ]; then
 fi
 
 if [ "$DRY_RUN" = 1 ]; then
+  if [ "$REPAIR" = 1 ]; then
+    printf '%s\n' 'Would run the verified stable CLI upgrade; no license changes.'
+    exit 0
+  fi
   printf 'Focusa verified bootstrap plan\n'
   printf '  target: %s (%s)\n' "$RUST_TARGET" "$TARGET"
   printf '  channel: %s\n' "$CHANNEL"
@@ -243,7 +258,7 @@ verify_cosign_manifest() {
   curl_resilient -fsSL "$(release_asset_url SHA256SUMS.txt.cosign.pem)" -o "$TMP/SHA256SUMS.txt.cosign.pem" || return 1
   cosign verify-blob --certificate "$TMP/SHA256SUMS.txt.cosign.pem" \
     --signature "$TMP/SHA256SUMS.txt.cosign.sig" \
-    --certificate-identity-regexp "^https://github\\.com/Startempire-Wire/focusa/\\.github/workflows/release\\.yml@refs/tags/" \
+    --certificate-identity "https://github.com/Startempire-Wire/focusa/.github/workflows/release.yml@refs/tags/${RELEASE_TAG}" \
     --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
     "$CHECKSUM_MANIFEST" >/dev/null
 }
@@ -271,6 +286,10 @@ fi
 [ "$NO_SERVICE" = 0 ] || ARGS+=(--no-service)
 [ "$SYSTEM_INSTALL" = 0 ] || ARGS+=(--system-install)
 
+if [ "$REPAIR" = 1 ]; then
+  ARGS=(upgrade --channel=stable)
+  [ "$NO_SERVICE" = 0 ] || ARGS+=(--no-service)
+fi
 BOOTSTRAP_STASH="$TMP/bootstrap-stash"
 mkdir -p "$BOOTSTRAP_STASH"
 restore_bootstrap_stash() {
