@@ -710,7 +710,11 @@ async fn run_redeem_fast_path(
     let (state, _snapshot) =
         PersistedAuthorityState::from_verified_envelopes(key_set, lease, &roots, &context)
             .context("verify issued authority lease")?;
-    if let Err(error) = state.write_atomic(&config_dir.join(AUTHORITY_STATE_FILE)) {
+    let path = config_dir.join(AUTHORITY_STATE_FILE);
+    if let Err(error) = state
+        .lock_replacement(&path, &roots, &context)
+        .and_then(|_enrollment| state.write_atomic(&path))
+    {
         let out = json!({
             "ok": false,
             "status": "partial_delivery",

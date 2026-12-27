@@ -23,7 +23,7 @@ This addendum records the following decisions as one coherent policy:
 9. UIAI Engine Operator Lifetime is USD $697.00 before applicable taxes.
 10. The Focusa + UIAI Operator Lifetime Bundle is exactly ten percent below the sum of the two standalone prices: USD $1,254.60 before applicable taxes.
 11. The Bundle is a commerce SKU that grants the two underlying License Types. It is not a third independent feature catalog.
-12. There have been no approved customer sales of these Focusa/UIAI offers. That assertion MUST be verified across every payment and issuance rail before a no-migration cutover is accepted.
+12. Verified bundle purchases exist. The no-migration path is closed. Preserve each eligible purchase and its history, count it once against the issuance cap, and migrate existing devices without key re-entry or repurchase. Reconcile refunds, revocations and duplicates before issuance.
 13. New tools within an existing included capability family inherit that family. A materially new customer outcome requires a new family and is excluded by default until assigned.
 14. New products are excluded from existing License Types and Bundles by default.
 15. Cockpit, Focusa Desktop, menubar, CLI, TUI, Pi, installers, agents, APIs, and future clients are presenters or execution surfaces. They are not independent commercial authorities.

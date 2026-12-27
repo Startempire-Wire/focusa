@@ -368,6 +368,38 @@ fn permanent_bundle_requires_exact_root_commitment_and_device() {
     let verifier = AuthorityLeaseVerifier::from_signed_key_set(&set, &roots, ctx.now, Some(7))
         .expect("root commitment remains verifiable offline");
     let snapshot = verifier.verify_lease(&lease, &ctx).unwrap();
+    let path = std::env::temp_dir().join(format!("focusa-permanent-{}", uuid::Uuid::now_v7()));
+    let file = path.join("authority-lease.json");
+    let initial = context("2026-08-03T00:00:00Z");
+    let (state, _) = PersistedAuthorityState::from_verified_envelopes(
+        set.clone(),
+        lease.clone(),
+        &roots,
+        &initial,
+    )
+    .unwrap();
+    {
+        let _lock = state.lock_replacement(&file, &roots, &initial).unwrap();
+        state.write_atomic(&file).unwrap();
+    }
+    let retry = state.lock_replacement(&file, &roots, &initial).unwrap();
+    drop(retry);
+    let legacy = vector();
+    let (dated, _) = PersistedAuthorityState::from_verified_envelopes(
+        legacy.key_set_envelope,
+        legacy.lease_envelope,
+        &roots,
+        &initial,
+    )
+    .unwrap();
+    assert!(dated.lock_replacement(&file, &roots, &initial).is_err());
+    let offline = resolve_authority_state(&file, Ok(roots.clone()), &ctx);
+    assert!(offline.permanent_local_right());
+    assert_eq!(offline.lease_digest, snapshot.lease_digest);
+    let mut newer = ctx.clone();
+    newer.minimum_sequence = Some(43);
+    assert!(!resolve_authority_state(&file, Ok(roots.clone()), &newer).permanent_local_right());
+    std::fs::remove_dir_all(path).unwrap();
     assert!(snapshot.permanent_local_right());
     assert_eq!(snapshot.limit("operator_seats"), Some(1));
     assert_eq!(snapshot.limit("hosted_capacity"), None);

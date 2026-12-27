@@ -111,6 +111,59 @@ impl PersistedAuthorityState {
         Ok((state, snapshot))
     }
 
+    /// Hold through credential rotation and atomic replacement. An older redemption
+    /// response must not undo a concurrent migration or restore dated access.
+    #[must_use = "retain the enrollment lock through write_atomic"]
+    pub fn lock_replacement(
+        &self,
+        path: &Path,
+        roots: &BTreeMap<String, VerifyingKey>,
+        context: &LeaseVerificationContext,
+    ) -> Result<std::fs::File, AuthorityStoreError> {
+        let incoming = self.verify(roots, context)?;
+        let io = |e: std::io::Error| AuthorityStoreError::Write(e.to_string());
+        let parent = path.parent().ok_or_else(|| {
+            AuthorityStoreError::Write("authority state path has no parent".into())
+        })?;
+        std::fs::create_dir_all(parent).map_err(io)?;
+        let mut options = OpenOptions::new();
+        options.create(true).read(true).write(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let lock = options.open(path.with_extension("lock")).map_err(io)?;
+        lock.lock().map_err(io)?;
+        let existing = match Self::read(path) {
+            Ok(state) => state,
+            Err(AuthorityStoreError::Missing | AuthorityStoreError::InvalidJson) => {
+                return Ok(lock);
+            }
+            Err(error) => return Err(error),
+        };
+        // A chain constraint for the incoming envelope is not a constraint on its parent.
+        let current_context = LeaseVerificationContext {
+            minimum_sequence: None,
+            expected_previous_digest: None,
+            ..context.clone()
+        };
+        if let Ok(current) = existing.verify(roots, &current_context)
+            && current.permanent_local_right()
+            && incoming.subject_id == current.subject_id
+            && (incoming.sequence < current.sequence
+                || (incoming.sequence == current.sequence
+                    && incoming.lease_digest != current.lease_digest)
+                || (incoming.product_code == current.product_code
+                    && !incoming.permanent_local_right()))
+        {
+            return Err(AuthorityStoreError::Write(
+                "refusing stale or conflicting replacement of permanent rights".into(),
+            ));
+        }
+        Ok(lock)
+    }
+
     pub fn write_atomic(&self, path: &Path) -> Result<(), AuthorityStoreError> {
         let parent = path.parent().ok_or_else(|| {
             AuthorityStoreError::Write("authority state path has no parent".into())

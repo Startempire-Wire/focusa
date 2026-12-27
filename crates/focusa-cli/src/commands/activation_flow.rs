@@ -1117,6 +1117,9 @@ pub fn persist_delivered_lease(
     .map_err(|error| {
         ActivationFlowError::Delivery(format!("lease verification failed: {error}"))
     })?;
+    let _enrollment = state
+        .lock_replacement(&config_dir.join(AUTHORITY_STATE_FILE), &roots, &context)
+        .map_err(|error| ActivationFlowError::Delivery(error.to_string()))?;
     state
         .write_atomic(&config_dir.join(AUTHORITY_STATE_FILE))
         .map_err(|error| {

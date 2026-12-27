@@ -2789,6 +2789,8 @@ async fn acquire_installer_entitlement(
     {
         bail!("E_AUTHORITY_LEASE_UNUSABLE: issued lease does not grant {required_feature}");
     }
+    let _enrollment =
+        state.lock_replacement(&config_dir.join(AUTHORITY_STATE_FILE), &roots, &context)?;
     let handle = CredentialHandle::for_node("focusa", &identity.node_id)
         .context("derive protected refresh-credential handle")?;
     rotate_refresh_credential(
