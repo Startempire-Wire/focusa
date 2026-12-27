@@ -1,8 +1,8 @@
 {
   "schema": "focusa.distribution_manifest.v1",
   "release_version": "0.9.221-dev",
-  "source_commit": "c807ecedc",
-  "generated_at": "2026-12-25T20:20:03.772979Z",
+  "source_commit": "600ab63e1",
+  "generated_at": "2026-12-27T22:39:09.810517Z",
   "digest_contract": "sha256-tree-v1",
   "artifacts": {
     "Cargo.toml": "sha256:62f96fd10591f0d38ae51bf05fc9f58385f068e59ba7b0969e0883b5c6ba02e4",
@@ -16,7 +16,7 @@
   "components": {
     "rust_runtime": {
       "algorithm": "sha256-tree-v1",
-      "sha256": "sha256:3890d9e1159d571d974f8d7a7b37d8d167fd27b310ded93822c444d89e7a36bd",
+      "sha256": "sha256:b02368a1c1b8209fc56cfa8a7d2c43682ea084825152f97c188d9828aa861337",
       "file_count": 887,
       "source_paths": [
         "Cargo.toml",
@@ -43,7 +43,7 @@
     },
     "documentation": {
       "algorithm": "sha256-tree-v1",
-      "sha256": "sha256:21a044844880c10a957cc1631a24889c085b2cbd0cd3682c0d0d188df0c252fb",
+      "sha256": "sha256:6e24011212580b7002d271b7b7c74669b32055a258c72acf2c4a1a9e4ae22616",
       "file_count": 159,
       "source_paths": [
         "AGENTS.md",
@@ -67,7 +67,7 @@
     },
     "installers": {
       "algorithm": "sha256-tree-v1",
-      "sha256": "sha256:25f128066214344c677d513fca97e15db86ec8eb0a6fa9d5e7b48852e13e7f74",
+      "sha256": "sha256:7e8e58cbf9001dab2abb630b65288b473e99ef164f69b0177a9ebe28d0912db1",
       "file_count": 3,
       "source_paths": [
         "scripts/install-focusa.sh",
