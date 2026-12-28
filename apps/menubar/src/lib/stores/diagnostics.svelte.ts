@@ -41,6 +41,7 @@ export interface DebugBundleContext {
   discovery_attempts?: string[];
   mac_name?: string;
   mac_offer_preview?: string;
+  offer_active?: boolean;
   error?: string;
   extra?: Record<string, unknown>;
 }
