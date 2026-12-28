@@ -2,7 +2,7 @@
   "schema": "focusa.agent_card.v1",
   "name": "Focusa",
   "description": "Source capability catalog for scoped goals, Workpoints, evidence and recovery across declared interfaces; inspect installed support and current action admission separately. Workflow guide: docs/agent/02-focusa-cohesive-project-flow.md. Tool inventories and next-tool links are advisory, not executable task graphs.",
-  "version": "0.9.222-dev",
+  "version": "0.9.223-dev",
   "interfaces": [
     "pi",
     "mcp",
@@ -410,5 +410,5 @@
     "workset"
   ],
   "extended_card_path": "/v1/agent/card",
-  "card_digest": "sha256:c6164062ca784c101500598a65c495f610de2da6cdefc8749dbd233d02cc549a"
+  "card_digest": "sha256:b8858e0a72b636dba5e0214614261535cf82476ee7e49f75332f2ac7ce3c6af8"
 }
