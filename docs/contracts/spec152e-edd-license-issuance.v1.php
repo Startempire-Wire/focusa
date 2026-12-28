@@ -75,6 +75,15 @@ final class FocusaSpec152eEddLicenseIssuanceMigration
         $uuid = $this->db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? 'VARCHAR(36)' : 'TEXT';
         $key = $this->db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? 'VARCHAR(191)' : 'TEXT';
 
+        // Permanent allocation history: neither machine changes nor refunds free a slot.
+        $slots = $this->table('wpuiai_lifetime_bundle_allocations');
+        $this->db->exec("CREATE TABLE IF NOT EXISTS {$slots} (
+            slot INTEGER NOT NULL PRIMARY KEY CHECK (slot BETWEEN 1 AND 50),
+            order_id BIGINT NOT NULL,
+            order_item_id BIGINT NOT NULL,
+            edd_license_id BIGINT NOT NULL UNIQUE,
+            UNIQUE (order_id, order_item_id)
+        )");
         $this->db->exec("CREATE TABLE IF NOT EXISTS {$issuances} (
             issuance_key VARCHAR(64) NOT NULL PRIMARY KEY,
             issuance_request_key VARCHAR(64) NOT NULL,
@@ -155,6 +164,33 @@ final class FocusaSpec152eEddLicenseIssuanceMigration
             ':existing_key' => $eventKey,
         ]);
         return ['schema' => self::SCHEMA, 'action' => 'preserve', 'event_key' => $eventKey];
+    }
+
+    public const BUNDLE = 'focusa_uiai_operator_bundle_lifetime_v1';
+
+    /** Called after purchase validation, inside the transaction creating or importing the key. */
+    public function allocateBundle(int $order, int $item, int $license): void
+    {
+        if (!$this->db->inTransaction() || min($order, $item, $license) < 1) {
+            throw new LogicException('BUNDLE_ALLOCATION_REQUIRES_VERIFIED_TRANSACTION');
+        }
+        $slots = $this->table('wpuiai_lifetime_bundle_allocations');
+        $ids = [':purchase' => $order, ':item' => $item, ':license' => $license];
+        $existing = $this->db->prepare("SELECT slot FROM {$slots}
+            WHERE order_id = :purchase AND order_item_id = :item AND edd_license_id = :license");
+        $existing->execute($ids);
+        if ($existing->fetchColumn() !== false) {
+            return;
+        }
+        // A racing insert cannot claim the same slot. Any unique conflict rolls back
+        // the entire issuance, including the EDD key; retry the original request.
+        $insert = $this->db->prepare("INSERT INTO {$slots} (slot, order_id, order_item_id, edd_license_id)
+            SELECT COALESCE(MAX(slot), 0) + 1, :purchase, :item, :license FROM {$slots}
+            HAVING COALESCE(MAX(slot), 0) < 50");
+        $insert->execute($ids);
+        if ($insert->rowCount() !== 1) {
+            throw new DomainException('LIFETIME_BUNDLE_SOLD_OUT');
+        }
     }
 
     public function table(string $name): string
@@ -382,6 +418,7 @@ final class FocusaSpec152eEddLicenseIssuanceService
         $requests = $this->bindingSchema->table('wpuiai_edd_issuance_requests');
         $issuances = $this->schema->table('wpuiai_edd_license_issuances');
         $duration = self::offerDurationFields($offer);
+        $bundle = $offer['public_code'] === FocusaSpec152eEddLicenseIssuanceMigration::BUNDLE;
         $downloadId = (int) $binding['download_id'];
         $this->db->beginTransaction();
         try {
@@ -398,10 +435,13 @@ final class FocusaSpec152eEddLicenseIssuanceService
                 ':length' => $duration['license_length'],
                 ':unit' => $duration['license_unit'],
                 ':expiration' => $duration['expiration'],
-                ':activation_limit' => (int) ($offer['node_limit'] ?? 0),
+                ':activation_limit' => $bundle ? 0 : (int) ($offer['node_limit'] ?? 0),
                 ':created' => $now,
             ]);
             $licenseId = (int) $this->db->lastInsertId();
+            if ($bundle) {
+                $this->schema->allocateBundle((int) $request['order_id'], (int) $request['order_item_id'], $licenseId);
+            }
 
             $requestStatement = $this->db->prepare("UPDATE {$requests}
                 SET state = :state WHERE issuance_request_key = :key AND state = :expected");

@@ -839,6 +839,25 @@ expect_issuance_throws(
 
 // ── Rollback preservation and redaction ────────────────────────────────
 
+// Exercise the production PDO allocation operation, not just its extracted SQL.
+$db->beginTransaction();
+try {
+    for ($i = 1; $i <= 50; ++$i) {
+        $issuanceMigration->allocateBundle($i, $i, $i);
+    }
+    $issuanceMigration->allocateBundle(1, 1, 1);
+    expect_issuance_throws(
+        fn() => $issuanceMigration->allocateBundle(51, 51, 51),
+        'LIFETIME_BUNDLE_SOLD_OUT', 'the 51st distinct bundle is denied'
+    );
+    expect_issuance((int) $db->query('SELECT COUNT(*) FROM wp_wpuiai_lifetime_bundle_allocations')->fetchColumn() === 50,
+        'exact replay is free even after sellout');
+} finally {
+    $db->rollBack();
+}
+expect_issuance((int) $db->query('SELECT COUNT(*) FROM wp_wpuiai_lifetime_bundle_allocations')->fetchColumn() === 0,
+    'allocation rolls back with its surrounding purchase');
+
 $preserved = $issuanceMigration->preserveForRollback('2026-08-08T00:03:00Z', ['source' => 'edd_license_issuance_test', 'record' => 'rollback']);
 expect_issuance($preserved['action'] === 'preserve', 'rollback preservation event recorded');
 expect_issuance((int) $db->query('SELECT COUNT(*) FROM wp_wpuiai_edd_license_issuance_schema_events')->fetchColumn() === 1, 'exactly one issuance preservation event journaled');
