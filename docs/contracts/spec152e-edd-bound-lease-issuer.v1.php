@@ -330,6 +330,25 @@ final class FocusaSpec152eAuthorityKeySetSeam
             $this->validity['not_before'], $this->validity['not_after']);
     }
 
+    /** Called only during fresh, allocation-checked issuance, never on redelivery. */
+    public function commitBundle(array $payload): array
+    {
+        $at = $payload['issued_at'];
+        if ($at < $this->validity['issued_at'] || $at > $this->validity['expires_at']
+            || $at < $this->validity['not_before'] || $at > $this->validity['not_after']
+            || $payload['authority_key_id'] !== $this->leaseKeyId()
+            || $payload['product_code'] !== FocusaSpec152eEddLicenseIssuanceMigration::BUNDLE
+            || $payload['posture'] !== 'bundle' || $payload['product'] !== 'focusa'
+            || $payload['status'] !== 'active' || $payload['subject_id'] === '' || $payload['node_id'] === ''
+            || ($payload['features']['focusa.local.permanent.v1'] ?? false) !== true
+            || $payload['limits'] !== ['operator_seats' => 1]) {
+            throw new DomainException('INVALID_PERMANENT_BUNDLE');
+        }
+        $keys = self::decodeJson($this->configuredKeySetEnvelope()['payload_b64']);
+        $keys['permanent_grant_digest'] = 'sha256:' . hash('sha256', FocusaSpec152eEddBoundLeaseIssuer::canonicalJson($payload));
+        return $this->seal($keys, $this->rootKeyId(), $this->rootSeed32, FocusaSpec152eEd25519Signer::KEY_SET_DOMAIN);
+    }
+
     /** Seal any canonical payload into a signed envelope. */
     public function seal(array $payload, string $keyId, string $seed32, string $domain): array
     {
@@ -776,10 +795,14 @@ final class FocusaSpec152eEddBoundLeaseIssuer
         FocusaSpec152eAuthorityKeySetSeam $keySet,
         callable $clock,
         string $prefix = 'wp_',
+        private bool $permanentBundles = false,
     ) {
         $this->db = $db;
         $this->db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
         $this->keySet = $keySet;
+        if ($this->permanentBundles) {
+            require_once __DIR__ . '/spec152e-edd-license-issuance.v1.php';
+        }
         $this->clock = Closure::fromCallable($clock);
         if (preg_match('/^[A-Za-z0-9_]*$/D', $prefix) !== 1) {
             throw new InvalidArgumentException('invalid table prefix');
@@ -991,6 +1014,12 @@ final class FocusaSpec152eEddBoundLeaseIssuer
             }
         }
 
+        // Server rollout only. Clients cannot request a permanent grant or select its timestamp.
+        $permanent = $this->permanentBundles && $productCode === FocusaSpec152eEddLicenseIssuanceMigration::BUNDLE;
+        if ($permanent) {
+            unset($request['issued_at'], $request['lease_uuid'], $request['lease_id']);
+            $idempotencyKey = 'permanent-v1:' . hash('sha256', $idempotencyKey);
+        }
         $digest = $this->digest([
             'operation' => 'issue_lease',
             'account_uuid' => $accountUuid,
@@ -999,7 +1028,7 @@ final class FocusaSpec152eEddBoundLeaseIssuer
             'device_public_key' => $devicePublicKey,
         ]);
 
-        return $this->transaction(function () use ($request, $accountUuid, $productCode, $nodeId, $devicePublicKey, $idempotencyKey, $requestId, $digest): array {
+        return $this->transaction(function () use ($request, $accountUuid, $productCode, $nodeId, $devicePublicKey, $idempotencyKey, $requestId, $digest, $permanent): array {
             $replay = $this->replay($idempotencyKey, 'issue_lease', $digest);
             $grant = FocusaSpec152eEddProductAdapter::resolve($productCode);
             $node = (new FocusaSpec152eEddNodeAdapter($this->db, $this->prefix))->resolve(
@@ -1037,11 +1066,33 @@ final class FocusaSpec152eEddBoundLeaseIssuer
                 );
             }
 
+            if ($permanent) {
+                $allocation = $this->db->prepare("SELECT slot FROM {$this->prefix}wpuiai_lifetime_bundle_allocations
+                    WHERE order_id = ? AND order_item_id = ? AND edd_license_id = ? AND slot BETWEEN 1 AND 50");
+                $allocation->execute([$orderBinding['order']['order_id'], $orderBinding['item']['order_item_id'], $license['license_id']]);
+                if ($allocation->fetchColumn() === false) {
+                    throw new DomainException('BUNDLE_ALLOCATION_REQUIRED');
+                }
+                $denial = $this->db->prepare("SELECT 1 FROM {$this->prefix}wpuiai_authority_leases
+                    WHERE edd_license_id = ? AND status IN ('revoked', 'refunded') LIMIT 1");
+                $denial->execute([$license['license_id']]);
+                if ($denial->fetchColumn() !== false) {
+                    throw new DomainException('LEASE_NOT_ACTIVE');
+                }
+                $grant['features']['focusa.local.permanent.v1'] = true;
+                $grant['limits'] = ['operator_seats' => 1];
+            }
+
             // Redelivery is immutable, but never outranks current revocation,
             // account, node, first-party approval, or customer billing checks.
             if ($replay !== null) {
                 $result = $this->leaseResult($replay['lease_uuid']);
-                if ($result['status'] !== self::STATUS_ACTIVE) {
+                if ($result['status'] !== self::STATUS_ACTIVE || ($permanent && (
+                    !isset($result['key_set'])
+                    || ($result['claims']['edd_license_id'] ?? null) !== (int) $license['license_id']
+                    || ($result['claims']['order_id'] ?? null) !== (int) $orderBinding['order']['order_id']
+                    || ($result['claims']['order_item_id'] ?? null) !== (int) $orderBinding['item']['order_item_id']
+                ))) {
                     throw new DomainException('LEASE_NOT_ACTIVE');
                 }
                 return $result;
@@ -1064,6 +1115,7 @@ final class FocusaSpec152eEddBoundLeaseIssuer
                 $sequence,
                 $issuedAt,
             );
+            $commitment = $permanent ? ['permanent_key_set' => $this->keySet->commitBundle($payload)] : [];
             $payloadBytes = self::canonicalJson($payload);
             $envelope = $this->keySet->seal(
                 $payload,
@@ -1115,7 +1167,7 @@ final class FocusaSpec152eEddBoundLeaseIssuer
                 ':migration_provenance' => self::encodeProvenance([
                     'source' => $grant['posture'] === 'developer' ? 'first_party_existing_node_grant' : 'edd_bound_lease_issuer',
                     'request_id' => $requestId,
-                ]),
+                ] + $commitment),
                 ':created_at' => $now,
                 ':updated_at' => $now,
             ]);
@@ -1126,7 +1178,7 @@ final class FocusaSpec152eEddBoundLeaseIssuer
                 // idempotency row. The winner's lease is canonical — return it.
                 if (strpos((string)$dup->getMessage(), '1062') === false) { throw $dup; }
                 $raced = $this->replay($idempotencyKey, 'issue_lease', $digest);
-                if ($raced !== null) {
+                if ($raced !== null && !$permanent) {
                     return $this->leaseResult($raced['lease_uuid']);
                 }
                 throw $dup;
@@ -1319,7 +1371,9 @@ final class FocusaSpec152eEddBoundLeaseIssuer
         if ($lease === null) {
             throw new DomainException('LEASE_NOT_FOUND');
         }
-        return [
+        $provenance = json_decode((string) $lease['migration_provenance'], true);
+        $delivery = isset($provenance['permanent_key_set']) ? ['key_set' => $provenance['permanent_key_set']] : [];
+        return $delivery + [
             'schema' => self::RESULT_SCHEMA,
             'lease_uuid' => (string) $lease['lease_uuid'],
             'lease_id' => (string) $lease['lease_uuid'],

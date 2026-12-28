@@ -614,6 +614,29 @@ $issuer->migrate('2026-08-08T05:00:00Z', ['source' => 'rollback_preservation_pro
 $eventRows = $db->query('SELECT * FROM wp_wpuiai_authority_lease_schema_migrations')->fetchAll(PDO::FETCH_ASSOC);
 expect_lease(count($eventRows) === 1, 'rollback-preservation migration stays idempotent');
 
+// Isolated rollout proof: retain the old dated envelope; allocate once and replay
+// only the newly committed grant. No production keys or customer records are used.
+$rolloutDb = new PDO('sqlite::memory:');
+seed_fixture($rolloutDb);
+$legacyIssuer = build_issuer($rolloutDb);
+$dated = $legacyIssuer->issueLease($bundleRequest);
+$rollout = new FocusaSpec152eEddBoundLeaseIssuer($rolloutDb, $keySetSeam, static fn() => NOW, 'wp_', true);
+$allocations = new FocusaSpec152eEddLicenseIssuanceMigration($rolloutDb);
+$allocations->migrate(NOW, ['source' => 'bundle_fixture']);
+expect_lease_domain(static fn() => $rollout->issueLease($bundleRequest), 'BUNDLE_ALLOCATION_REQUIRED', 'unallocated purchase denied');
+$rolloutDb->beginTransaction();
+$allocations->allocateBundle(9003, 90033, 7003);
+$rolloutDb->commit();
+$permanent = $rollout->issueLease($bundleRequest);
+expect_lease($permanent['sequence'] > $dated['sequence'] && $rollout->leaseCount() === 2, 'dated lease preserved');
+expect_lease($permanent['claims']['limits'] === ['operator_seats' => 1], 'no personal machine cap');
+expect_lease($permanent['claims']['features']['focusa.local.permanent.v1'] === true, 'permanent feature signed');
+$committed = FocusaSpec152eAuthorityKeySetSeam::decodeJson($permanent['key_set']['payload_b64']);
+expect_lease($committed['permanent_grant_digest'] === 'sha256:' . hash('sha256', base64_decode($permanent['envelope']['payload_b64'], true)), 'root commits exact bytes');
+expect_lease($rollout->issueLease($bundleRequest) === $permanent && $rollout->leaseCount() === 2, 'exact replay consumes no new grant');
+$rolloutDb->exec("UPDATE wp_wpuiai_authority_leases SET status = 'refunded' WHERE edd_license_id = 7003");
+expect_lease_domain(static fn() => $rollout->issueLease($bundleRequest), 'LEASE_NOT_ACTIVE', 'refund defeats replay');
+
 echo json_encode([
     'schema' => 'focusa.spec152e.edd_bound_lease_issuer_validation.v1',
     'positive_checks' => $positive,
