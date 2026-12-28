@@ -23,12 +23,12 @@
     "e6e15f4350132615cb0fe0f3aecb4cd92cda3610",
     "ee569eb1e65eb8baada1000429a7400d46addb41"
   ],
-  "ancestry_digest": "sha256:45bbab10b8cc31eb9222fcfa9b3a757985d163e824561e2d4c5bf3b277975590",
+  "ancestry_digest": "sha256:ae429c862e893469b722e1faf43eb36d973432505d9fe6e9a3a61f1b892eee1e",
   "audit_errors": [],
   "candidate": {
-    "audit_head": "00781ef5042687060f2cdade7b2f1fced1dcd224",
+    "audit_head": "97e5283beb41a7b1af0a87bcd8eb3cf6556a2c4d",
     "changed_after_source_commit": [],
-    "source_commit": "00781ef5042687060f2cdade7b2f1fced1dcd224",
+    "source_commit": "97e5283beb41a7b1af0a87bcd8eb3cf6556a2c4d",
     "source_is_ancestor_of_audit_head": true,
     "unexpected_changes_after_source_commit": []
   },
@@ -125,17 +125,17 @@
     "publish_release": false,
     "rewrite_v0.9.143": false
   },
-  "next_stable_tag": "v0.9.220",
+  "next_stable_tag": "v0.9.222",
   "next_version_selection": {
     "base": "0.9",
     "channel_maxima": {
-      "dev": 217,
+      "dev": 221,
       "preview": 203,
       "rc": null,
       "stable": 219
     },
-    "considered_tags": 240,
-    "highest_patch": 219,
+    "considered_tags": 243,
+    "highest_patch": 221,
     "ignored_malformed_tags": [
       "spec-integration-v1",
       "spec-integraton-v1-start"
@@ -144,9 +144,9 @@
     "monotonic": true,
     "schema": "focusa.release_version_selection.v1",
     "selected_channel": "stable",
-    "selected_patch": 220,
-    "selected_tag": "v0.9.220",
-    "selected_version": "0.9.220",
+    "selected_patch": 222,
+    "selected_tag": "v0.9.222",
+    "selected_version": "0.9.222",
     "status": "completed"
   },
   "pull_request_ancestry": [
@@ -963,9 +963,9 @@
   "schema": "focusa.locked_release_candidate_ancestry.v1",
   "source_version_agreement": true,
   "source_versions": {
-    "menubar": "0.9.220-dev",
-    "pi_extension": "0.9.220-dev",
-    "workspace": "0.9.220-dev"
+    "menubar": "0.9.222-dev",
+    "pi_extension": "0.9.222-dev",
+    "workspace": "0.9.222-dev"
   },
   "status": "verified",
   "tag_chain": {

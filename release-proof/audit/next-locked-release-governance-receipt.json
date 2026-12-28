@@ -1160,7 +1160,7 @@
       ]
     },
     "closure_set_digest": "sha256:410833c5602317fb7742b3ed52119401963e79f0c73bf280bcea9b62913f5f69",
-    "governance_source_commit": "00781ef5042687060f2cdade7b2f1fced1dcd224",
+    "governance_source_commit": "97e5283beb41a7b1af0a87bcd8eb3cf6556a2c4d",
     "input_artifacts": [
       {
         "digest": "sha256:deda390b4067b160bae3110c7ee44cf8bf08ba96c970dce08cf96a53dda7cf27",
@@ -1179,7 +1179,7 @@
         "path": "release-proof/audit/next-locked-release-technical-closure-gate.json"
       },
       {
-        "digest": "sha256:16cf9dcd720eb7bf13c91266f9d6a7e4397875b26d8008d0cbe98b1525be73a7",
+        "digest": "sha256:82defb23ef92608b489e88f78682151b5c18540de1def045fc6c99a161781a5d",
         "path": "release-proof/audit/next-locked-release-candidate-ancestry.json"
       },
       {
@@ -1187,7 +1187,7 @@
         "path": "release-proof/audit/next-locked-release-v09143-published-assets.json"
       }
     ],
-    "input_artifacts_digest": "sha256:08a69c71eb57306dc51f1069b4c450ff15e7f8642ef2608d6b61c8d9e0c587b9",
+    "input_artifacts_digest": "sha256:32c204aa8b6ea6aebad286d2b67b7600c237ff3ca854ce5de4c8ac3300f87d2c",
     "linkage": {
       "artifact_refs": [
         "release-proof/audit/next-locked-release-candidate-ancestry.json",
@@ -1394,7 +1394,7 @@
           "path": "docs/evidence/v0.9.135/54-temporal-authority-proof.txt"
         },
         {
-          "digest": "sha256:16cf9dcd720eb7bf13c91266f9d6a7e4397875b26d8008d0cbe98b1525be73a7",
+          "digest": "sha256:82defb23ef92608b489e88f78682151b5c18540de1def045fc6c99a161781a5d",
           "path": "release-proof/audit/next-locked-release-candidate-ancestry.json"
         },
         {
@@ -1508,7 +1508,7 @@
         "tests/spec52_onboarding_consolidation_gate.py"
       ]
     },
-    "linkage_digest": "sha256:c0cf36b84502d68d5baed7e87d532b72c61719c1cba3d04700ee81b4505142ac",
+    "linkage_digest": "sha256:4eb6445ef153c95e4430da9c505c75103eab7cf8d939abbc61dbfd068367983f",
     "mutation_policy": {
       "canonical_replay_required": true,
       "detached_signature_required": true,
@@ -1516,10 +1516,10 @@
       "provider_status_is_not_technical_proof": true,
       "rewrite_v0.9.143": false
     },
-    "payload_digest": "sha256:122a022793bd77bfdca3d05a9cc1fc9b667b5c7b415bcf2adb3eb6fafeb422a8",
+    "payload_digest": "sha256:e0f36d5ef2a5d031234827a79a7f7ea6507b480766716f8f37d5f13fcc092842",
     "release_proof": {
-      "ancestry_digest": "sha256:45bbab10b8cc31eb9222fcfa9b3a757985d163e824561e2d4c5bf3b277975590",
-      "candidate_source_commit": "00781ef5042687060f2cdade7b2f1fced1dcd224",
+      "ancestry_digest": "sha256:ae429c862e893469b722e1faf43eb36d973432505d9fe6e9a3a61f1b892eee1e",
+      "candidate_source_commit": "97e5283beb41a7b1af0a87bcd8eb3cf6556a2c4d",
       "immutable_tag": "v0.9.143",
       "immutable_tag_commit": "ac40a3a769b679e684f6592d075cabd24ab64fd5",
       "missing_required_assets": [
@@ -1554,7 +1554,7 @@
         "pattern:Focusa_*arm64*.msi",
         "pattern:Focusa_*arm64*.msi.sig"
       ],
-      "next_stable_tag": "v0.9.220",
+      "next_stable_tag": "v0.9.222",
       "published_asset_count": 66,
       "release_blockers": [
         "technical_acceptance_pending"
@@ -1570,8 +1570,8 @@
     "authority_boundary": "integrity and replay seal only; not release publication, entitlement, OTA, or production signing authority",
     "key_authority": "one_time_governance_integrity_seal",
     "private_key_persisted": false,
-    "public_key_base64": "rKn8Ypp+NuPb1qHK4CkpA+PrqMV2Js5WgzgybG2tvcE=",
-    "public_key_fingerprint": "94c93a890a79c40b2b89e6f5c721a412c9692802c1514e25580cc66fdf3c79d4",
+    "public_key_base64": "BC3/a4R9wkhQpAdFS8z469Vg51iGUBwuoPnUj57d6J0=",
+    "public_key_fingerprint": "ff723a04828929a3a999c5bfcca72f16c2092626cf939ef53f53c49981d09cdf",
     "signed_encoding": "canonical-json-sorted-keys-compact-utf8"
   }
 }
