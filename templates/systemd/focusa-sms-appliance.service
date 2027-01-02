@@ -49,7 +49,7 @@ ProtectHostname=true
 RestrictSUIDSGID=true
 LockPersonality=true
 MemoryDenyWriteExecute=false
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
 ReadWritePaths=@STATE_DIR@ @RUNTIME_DIR@
 
 [Install]

@@ -31,6 +31,10 @@ AAD = b"focusa.sms.connector.v1"
 SCHEMA = "focusa.sms_connector_checkpoint.v1"
 STATE_SCHEMA = "focusa.sms_connector_state.v1"
 EXCLUDED_NAMES = {"Cache", "Code Cache", "GPUCache", "GrShaderCache", "Crash Reports"}
+# Chromium recreates these ephemeral runtime pointers at every launch (the socket
+# target changes per launch), so sealing or restoring them is meaningless; the
+# archiver skips them and still fails closed on any unexpected symlink.
+EPHEMERAL_LINK_NAMES = {"SingletonCookie", "SingletonLock", "SingletonSocket"}
 
 
 def _read_key(path: Path) -> bytes:
@@ -162,6 +166,8 @@ def _profile_paths(profile: Path) -> list[Path]:
         for name in directories + sorted(files):
             candidate = base / name
             if candidate.is_symlink():
+                if name in EPHEMERAL_LINK_NAMES:
+                    continue
                 raise ValueError("profile contains a symlink")
             info = candidate.lstat()
             if info.st_uid != os.geteuid():
