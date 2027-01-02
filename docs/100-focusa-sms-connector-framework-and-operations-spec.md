@@ -106,6 +106,11 @@ Hook events: `otp.challenged`, `otp.injected`, `threads.listed`, `messages.read`
 `message.sent`, `message.ingested`, `checkpoint.sealed`, `grant.authorized`, `grant.rejected`,
 `connector.revoked`. Filters: `send.body`, `thread.result`, `otp.message`.
 
+**Agent-first authoring CLI** (plugin authors are agents; the contract is queried, not guessed):
+`--describe` (JSON contract: schema, hook events, filters, authoring loop), `--scaffold
+<plugin_id>` (starter file), `--check <plugin.py>` (pre-install verdict). A loadable authoring
+skill lives at the Pi skills directory (`sms-plugin-authoring`).
+
 Contract tests: `scripts/test_focusa_sms_plugin_host.py` (fail-soft loading, hook isolation, filter
 chain). First planned plugins are the cross-system bridges: `portal-sms-feed` (value-free events to
 the Operators Portal ingest on OVH) and `wirebot-signal-bridge` (SMS signals into Wirebot context /
