@@ -176,6 +176,11 @@ def describe() -> dict:
         "hook_events": list(HOOK_EVENTS),
         "filters": list(FILTER_NAMES),
         "manifest_fields": ["schema", "plugin_id", "version", "hooks", "filters"],
+        "docs": {
+            "spec": "/home/wirebot/focusa/docs/100-focusa-sms-connector-framework-and-operations-spec.md",
+            "api_and_examples": "/home/wirebot/focusa/docs/196-focusa-sms-extensible-api-and-agent-surface-guide.md",
+            "skill": "/root/.pi/agent/skills/sms-plugin-authoring/SKILL.md",
+        },
         "callables": {
             "on_hook(event, payload)": "notification; failures audited (plugin.hook), never raised into the connector",
             "on_filter(name, value, context)": "transform; failures audited (plugin.filter) and skipped; must return the value",

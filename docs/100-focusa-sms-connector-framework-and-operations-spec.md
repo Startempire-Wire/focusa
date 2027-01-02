@@ -89,6 +89,11 @@ Targets/grants/policy survive; only pairing + checkpoint reset.
 - **CLI:** `focusa sms <subcommand>` mirrors the daemon surface (parity required; add missing verbs before new consumers).
 - **Direct broker:** loopback-only with bearer token, for host-level operations and tests.
 
+**Full API, tool, and plugin examples:**
+[`196-focusa-sms-extensible-api-and-agent-surface-guide.md`](./196-focusa-sms-extensible-api-and-agent-surface-guide.md)
+(every HTTP endpoint with curl/JSON, all 11 `focusa_sms_*` Pi tools, all 11 hook payloads, all 3
+filters, complete Portal/Wirebot bridge plugin examples, and the iPhone ingest envelope).
+
 Rule: new harness or product integrates at the daemon surface first; direct broker only for
 host-internal tooling.
 
