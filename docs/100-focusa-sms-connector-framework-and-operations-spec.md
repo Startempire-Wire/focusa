@@ -92,6 +92,25 @@ Targets/grants/policy survive; only pairing + checkpoint reset.
 Rule: new harness or product integrates at the daemon surface first; direct broker only for
 host-internal tooling.
 
+### 5.1 Plugin host (hooks and filters)
+
+`focusa_sms_plugin_host.py` is the single implementation (shared by broker, supervisor, tests, and
+tooling — DRY). Plugins are `*.py` modules in `FOCUSA_SMS_PLUGIN_DIR` (default
+`/etc/focusa/sms/plugins`), each exposing:
+
+- a `PLUGIN` manifest (`focusa.sms_plugin.v1`): `plugin_id`, `version`, subscribed `hooks`, `filters`;
+- `on_hook(event, payload)` — notification; failures are audited (`plugin.hook`) and never propagate;
+- `on_filter(name, value, context)` — transform; failures are audited (`plugin.filter`) and skipped.
+
+Hook events: `otp.challenged`, `otp.injected`, `threads.listed`, `messages.read`, `messages.searched`,
+`message.sent`, `message.ingested`, `checkpoint.sealed`, `grant.authorized`, `grant.rejected`,
+`connector.revoked`. Filters: `send.body`, `thread.result`, `otp.message`.
+
+Contract tests: `scripts/test_focusa_sms_plugin_host.py` (fail-soft loading, hook isolation, filter
+chain). First planned plugins are the cross-system bridges: `portal-sms-feed` (value-free events to
+the Operators Portal ingest on OVH) and `wirebot-signal-bridge` (SMS signals into Wirebot context /
+World Operator Model). Both are push paths; the daemon `/v1/sms/*` surface remains the pull path.
+
 ## 6. Field-tested failure catalog (do not rediscover)
 
 1. **Watchdog starvation:** `run_probe(attempts=1)` retries until the full probe window, blocking
@@ -132,11 +151,36 @@ host-internal tooling.
   surface; Portal never scrapes Messages DOM.
 - **Focusa daemon:** proxies `/v1/sms/*`; grants and audit remain customer-owned.
 - **Agent-KB:** runbook pointers only; this spec is canonical for connector operations.
-- **Future providers:** adapter seam = broker DOM extraction module; grant/policy schemas already
-  provider-agnostic.
+- **Future providers:** adapter seam = provider adapter contract (`focusa.sms_provider_adapter.v1`);
+  grant/policy schemas are already provider-agnostic.
+
+### 9.1 Provider adapters (Android today, iPhone next)
+
+Google Messages web is adapter #1 (CDP + DOM extraction). iPhone has no Messages web client, so the
+iPhone adapter ingests instead of scraping:
+
+1. **iOS Shortcuts webhook (primary):** a personal automation on "When Message Is Received" POSTs a
+   signed envelope to broker `/v1/sms/ingest` (hmac secret in a 0600 config file); messages append to
+   a canonical ingest ledger; `threads`/`search`/OTP interception then work across both providers.
+2. **Mac relay (alternative):** Messages.app on MacBook/Mac Studio syncs iPhone SMS via iCloud; a
+   supervised relay reads the synced store and pushes the same envelope.
+
+The `message.ingested` hook and `otp.message` filter already exist so OTP interception behaves
+identically on both providers; targets/policy bind OTP sources per provider.
 
 ## 10. Verification evidence
 
 - `paired_persisted` generation 1 with `ready_proof_count: 2` (2027-01-02T04:10Z).
 - Broker direct + daemon proxy thread listings return live conversation rows.
 - Audit ledger at `/var/lib/focusa-sms-broker/audit.jsonl`; state at `connector-state.json`.
+- Plugin host contract tests pass; broker runs with the plugin layer loaded (generation 4, ready).
+
+## 11. Known gaps (tracked)
+
+1. Pi session reload needed for the fixed `sms-tools.ts` (double `/v1`) — operator `/reload`.
+2. `focusa sms` CLI subcommand not yet built (daemon surface is canonical meanwhile).
+3. Operators Portal SMS widget + ingest route (OVH) — push bridge via `portal-sms-feed` plugin.
+4. Wirebot intelligence bridge plugin for SMS signals (World Operator Model feed).
+5. `/v1/sms/ingest` endpoint + canonical ledger merge (iPhone adapter, §9.1).
+6. `send.body` filter not yet applied inside the send handler (host + tests ready).
+7. Home-repo root-owned `.git` subdirs still block commits from the portal home checkout.

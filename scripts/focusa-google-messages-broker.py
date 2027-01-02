@@ -20,6 +20,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import websocket
 
+from focusa_sms_plugin_host import apply_filter, dispatch_hook, load_plugins
+
 PORT = int(os.environ.get("FOCUSA_SMS_BROKER_PORT", "8794"))
 CDP_PORT = int(os.environ.get("FOCUSA_SMS_CDP_PORT", "9334"))
 TOKEN_FILE = Path(os.environ.get("FOCUSA_SMS_BROKER_TOKEN_FILE", "/run/credentials/focusa-sms-appliance/sms-broker-token"))
@@ -92,6 +94,23 @@ def audit(action: str, status: str, *, consumer_ref: str = "", grant_id: str = "
         del EVENTS[:-500]
 
 
+PLUGINS = load_plugins(audit=audit)
+REPLY_HOOKS = {
+    "/v1/sms/otp/inject": "otp.injected",
+    "/v1/sms/send": "message.sent",
+    "/v1/sms/checkpoint": "checkpoint.sealed",
+    "/v1/sms/revoke": "connector.revoked",
+}
+
+
+def emit(event: str, payload: dict) -> None:
+    dispatch_hook(PLUGINS, event, payload, audit=audit)
+
+
+def transform(name: str, value, context: dict):
+    return apply_filter(PLUGINS, name, value, context, audit=audit)
+
+
 def audit_events(consumer_ref: str, allow_all: bool, limit: int) -> list[dict]:
     if not AUDIT_FILE.exists():
         return []
@@ -159,10 +178,12 @@ def authorize(grant_id: str, consumer_ref: str, capability: str, *, target_handl
         if thread_handle is not None and thread_handle not in scope.get("thread_handles", []): reasons.append("thread")
         if recipient_handle is not None and recipient_handle not in scope.get("recipient_handles", []): reasons.append("recipient")
         if reasons:
+            emit("grant.rejected", {"grant_id": grant_id, "capability": capability, "consumer_ref": consumer_ref, "reasons": reasons})
             raise PermissionError("grant rejected")
         if consume:
             usage.setdefault("uses", {})[grant_id] = used + 1
             atomic_json(GRANT_USAGE_FILE, usage)
+        emit("grant.authorized", {"grant_id": grant_id, "capability": capability, "consumer_ref": consumer_ref})
         return grant
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
@@ -386,6 +407,10 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def reply(self, status: int, value: dict) -> None:
+        if status == 200:
+            event = REPLY_HOOKS.get(urllib.parse.urlsplit(self.path).path)
+            if event:
+                emit(event, {"path": event})
         data = json.dumps(value, separators=(",", ":")).encode()
         self.send_response(status)
         self.send_header("content-type", "application/json")
@@ -418,12 +443,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200 if ready else 409, envelope(ready, "paired_persisted" if ready else "enrolling", "Enrollment accepted only after fresh restored readiness", connector_id=CONNECTOR_ID))
             grant_id = query.get("grant_id", [""])[0]; consumer = query.get("consumer_ref", [""])[0]
             if url.path == "/v1/sms/threads":
-                authorize(grant_id, consumer, "list_threads"); rows = list_threads(min(int(query.get("limit", ["50"])[0]), 200)); audit("list_threads", "ok", consumer_ref=consumer, grant_id=grant_id); return self.reply(200, envelope(True, "ok", "Authorized thread summaries", threads=rows))
+                authorize(grant_id, consumer, "list_threads"); rows = transform("thread.result", list_threads(min(int(query.get("limit", ["50"])[0]), 200)), {"consumer_ref": consumer}); emit("threads.listed", {"count": len(rows)}); audit("list_threads", "ok", consumer_ref=consumer, grant_id=grant_id); return self.reply(200, envelope(True, "ok", "Authorized thread summaries", threads=rows))
             match = re.fullmatch(r"/v1/sms/threads/([A-Za-z0-9_.:-]+)/messages", url.path)
             if match:
-                authorize(grant_id, consumer, "read_thread", thread_handle=match.group(1)); rows = read_messages(match.group(1), min(int(query.get("limit", ["50"])[0]), 200)); audit("read_thread", "ok", consumer_ref=consumer, grant_id=grant_id); return self.reply(200, envelope(True, "ok", "Authorized bounded thread read", messages=rows))
+                authorize(grant_id, consumer, "read_thread", thread_handle=match.group(1)); rows = read_messages(match.group(1), min(int(query.get("limit", ["50"])[0]), 200)); emit("messages.read", {"count": len(rows), "thread_handle": match.group(1)}); audit("read_thread", "ok", consumer_ref=consumer, grant_id=grant_id); return self.reply(200, envelope(True, "ok", "Authorized bounded thread read", messages=rows))
             if url.path == "/v1/sms/search":
-                authorize(grant_id, consumer, "search"); needle = query.get("query", [""])[0].casefold(); rows = [item for item in list_threads(200) if needle and needle in ((item.get("display_name") or "") + " " + (item.get("snippet") or "")).casefold()][:min(int(query.get("limit", ["50"])[0]), 200)]; audit("search", "ok", consumer_ref=consumer, grant_id=grant_id); return self.reply(200, envelope(True, "ok", "Authorized bounded search", matches=rows))
+                authorize(grant_id, consumer, "search"); needle = query.get("query", [""])[0].casefold(); rows = [item for item in list_threads(200) if needle and needle in ((item.get("display_name") or "") + " " + (item.get("snippet") or "")).casefold()][:min(int(query.get("limit", ["50"])[0]), 200)]; emit("messages.searched", {"count": len(rows)}); audit("search", "ok", consumer_ref=consumer, grant_id=grant_id); return self.reply(200, envelope(True, "ok", "Authorized bounded search", matches=rows))
             if url.path == "/v1/sms/events":
                 grant = authorize(grant_id, consumer, "events"); limit = min(int(query.get("limit", ["100"])[0]), 500); rows = audit_events(consumer, bool(grant.get("scope", {}).get("all_events")), limit)
                 return self.reply(200, envelope(True, "ok", "Value-free broker events", events=rows))
@@ -443,7 +468,7 @@ class Handler(BaseHTTPRequestHandler):
                 if active: return self.blocked("active_challenge_exists", 409)
                 baseline = {item[0] for item in provider_candidates(provider)}; handle = opaque("challenge", secrets.token_hex(16)); ttl = min(max(int(body.get("ttl_seconds", 300)), 30), 600)
                 with LOCK: CHALLENGES[handle] = {"provider": provider, "target_handle": target, "consumer_ref": consumer, "grant_id": grant_id, "baseline": baseline, "expires": time.time() + ttl, "status": "waiting"}
-                audit("otp_challenge", "ok", consumer_ref=consumer, grant_id=grant_id, target_handle=target); return self.reply(200, envelope(True, "waiting", "OTP challenge registered", challenge_handle=handle, expires_in_seconds=ttl))
+                emit("otp.challenged", {"provider": provider, "target_handle": target, "challenge_handle": handle}); audit("otp_challenge", "ok", consumer_ref=consumer, grant_id=grant_id, target_handle=target); return self.reply(200, envelope(True, "waiting", "OTP challenge registered", challenge_handle=handle, expires_in_seconds=ttl))
             if url.path == "/v1/sms/otp/inject":
                 handle = str(body.get("challenge_handle", "")); target = str(body.get("target_handle", ""))
                 with LOCK: challenge = CHALLENGES.get(handle)
