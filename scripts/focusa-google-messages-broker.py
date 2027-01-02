@@ -21,6 +21,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import websocket
 
 from focusa_sms_plugin_host import apply_filter, dispatch_hook, load_plugins
+from focusa_sms_ingest import (
+    ingest_message,
+    list_ingested_threads,
+    read_ingested_messages,
+)
 
 PORT = int(os.environ.get("FOCUSA_SMS_BROKER_PORT", "8794"))
 CDP_PORT = int(os.environ.get("FOCUSA_SMS_CDP_PORT", "9334"))
@@ -250,20 +255,24 @@ def browser_health() -> dict:
 
 
 def list_threads(limit: int, *, include_snippet: bool = True) -> list[dict]:
+    ingested = list_ingested_threads(limit)
+    output = []
     client = Cdp()
     try:
         session = client.attach("https://messages.google.com/")
         rows = client.evaluate(session, "(()=>[...document.querySelectorAll('mws-conversation-list-item')].map((x,i)=>({index:i,name:(x.querySelector('h2.name')?.innerText||'').trim(),snippet:(x.querySelector('.snippet-text')?.innerText||'').trim(),timestamp:(x.querySelector('mws-relative-timestamp')?.innerText||'').trim(),unread:x.classList.contains('unread')||x.querySelector('[aria-label*=unread i]')!==null})))()") or []
-        output = []
         with LOCK:
             THREADS.clear()
             for row in rows[:limit]:
                 token = opaque("thread", f"{row['index']}\0{row['name']}")
                 THREADS[token] = int(row["index"])
-                output.append({"thread_handle": token, "display_name": row["name"], "participant_handles": [], "unread_count": 1 if row["unread"] else 0, "last_message_at": None, "snippet": row["snippet"] if include_snippet else None, "relative_timestamp": row["timestamp"]})
-        return output
+                output.append({"thread_handle": token, "display_name": row["name"], "participant_handles": [], "unread_count": 1 if row["unread"] else 0, "last_message_at": None, "snippet": row["snippet"] if include_snippet else None, "relative_timestamp": row["timestamp"], "provider": "google_messages"})
+    except Exception:
+        if not ingested:
+            raise
     finally:
         client.close()
+    return (ingested + output)[:limit]
 
 
 def select_thread(thread_handle: str) -> tuple[Cdp, str]:
@@ -286,6 +295,21 @@ def select_thread(thread_handle: str) -> tuple[Cdp, str]:
 
 
 def read_messages(thread_handle: str, limit: int) -> list[dict]:
+    if thread_handle.startswith("ingest-"):
+        rows = read_ingested_messages(thread_handle, limit)
+        return [
+            {
+                "message_handle": m["message_id"],
+                "thread_handle": thread_handle,
+                "direction": "incoming",
+                "sender_handle": m.get("sender"),
+                "recipient_handles": [],
+                "body": m["body"],
+                "sent_at": m.get("received_at"),
+                "provider": m.get("provider"),
+            }
+            for m in rows
+        ]
     client, session = select_thread(thread_handle)
     try:
         rows = client.evaluate(session, "(()=>[...document.querySelectorAll('[data-e2e-message],mws-message-wrapper,.message-row,.text-msg')].map((x,i)=>({index:i,body:(x.innerText||'').trim(),direction:x.classList.contains('outgoing')?'outgoing':x.classList.contains('incoming')?'incoming':'unknown'})).filter(x=>x.body))()") or []
@@ -350,10 +374,13 @@ def provider_candidates(provider: str) -> list[tuple[str, str]]:
     messages = read_messages(selected[0]["thread_handle"], 50)
     result = []
     for message in messages:
-        matches = otp_pattern.findall(message["body"])
+        filtered = transform("otp.message", message, {"provider": provider, "thread_handle": selected[0]["thread_handle"]})
+        if not isinstance(filtered, dict):
+            continue
+        matches = otp_pattern.findall(str(filtered.get("body", "")))
         for match in matches:
             code = match if isinstance(match, str) else match[0]
-            result.append((message["message_handle"], code))
+            result.append((filtered["message_handle"], code))
     return result
 
 
@@ -437,7 +464,7 @@ class Handler(BaseHTTPRequestHandler):
         url = self.route(); query = urllib.parse.parse_qs(url.query)
         try:
             if url.path == "/v1/sms/health":
-                health = browser_health(); state = connector_state(); return self.reply(200, envelope(True, "ready", "SMS connector is paired, persisted, and semantically ready", connector={"schema":"focusa.sms_health.v1","connector_id":CONNECTOR_ID,"connector_kind":"google_messages","status":"ready","checkpoint_generation":health["generation"],"checkpoint_status":health["checkpoint_status"],"restored_at":state.get("restored_at"),"last_probe_at":now_iso(),"capabilities":["health","checkpoint","revoke","otp_challenge","inject_otp","list_threads","read_thread","search","send","events"],"thread_count":health["thread_count"]}))
+                health = browser_health(); state = connector_state(); ingest_count = len(list_ingested_threads(200)); return self.reply(200, envelope(True, "ready", "SMS connector is paired, persisted, and semantically ready", connector={"schema":"focusa.sms_health.v1","connector_id":CONNECTOR_ID,"connector_kind":"google_messages","providers":["google_messages","iphone_shortcuts_ingest","iphone_mac_relay"],"status":"ready","checkpoint_generation":health["generation"],"checkpoint_status":health["checkpoint_status"],"restored_at":state.get("restored_at"),"last_probe_at":now_iso(),"capabilities":["health","checkpoint","revoke","otp_challenge","inject_otp","list_threads","read_thread","search","send","events","ingest"],"thread_count":health["thread_count"],"ingest_thread_count":ingest_count}))
             if url.path == "/v1/sms/enrollment":
                 state = connector_state(); ready = state.get("status") == "ready" and int(state.get("ready_proof_count", 0)) >= 2
                 return self.reply(200 if ready else 409, envelope(ready, "paired_persisted" if ready else "enrolling", "Enrollment accepted only after fresh restored readiness", connector_id=CONNECTOR_ID))
@@ -458,8 +485,22 @@ class Handler(BaseHTTPRequestHandler):
             audit(url.path, "blocked", failure_class=type(error).__name__); return self.reply(503, envelope(False, "degraded", "Connector operation unavailable", failure_class="connector_operation_unavailable"))
 
     def do_POST(self) -> None:
+        url = self.route()
+        if url.path == "/v1/sms/ingest":
+            try:
+                body = self.body()
+                result = ingest_message(body, require_signature=True)
+                emit("message.ingested", result)
+                audit("ingest", "ok", target_handle=result["thread_handle"])
+                return self.reply(200, envelope(True, "ok", "Message ingested", **result))
+            except ValueError as exc:
+                audit("ingest", "blocked", failure_class=str(exc))
+                return self.blocked(str(exc), 403)
+            except Exception as exc:
+                audit("ingest", "blocked", failure_class=type(exc).__name__)
+                return self.blocked("ingest_failed", 400)
         if not self.auth(): return self.blocked("unauthorized", 401)
-        url = self.route(); body = self.body(); grant_id = str(body.get("grant_id", "")); consumer = str(body.get("consumer_ref", ""))
+        body = self.body(); grant_id = str(body.get("grant_id", "")); consumer = str(body.get("consumer_ref", ""))
         try:
             if url.path == "/v1/sms/otp/challenges":
                 provider = str(body.get("provider", "")); target = str(body.get("target_handle", "")); authorize(grant_id, consumer, "otp_challenge", target_handle=target, provider=provider)

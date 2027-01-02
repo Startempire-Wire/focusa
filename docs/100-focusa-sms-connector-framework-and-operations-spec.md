@@ -191,6 +191,6 @@ identically on both providers; targets/policy bind OTP sources per provider.
 2. `focusa sms` CLI subcommand not yet built (daemon surface is canonical meanwhile).
 3. Operators Portal SMS widget + ingest route (OVH) — push bridge via `portal-sms-feed` plugin.
 4. Wirebot intelligence bridge plugin for SMS signals (World Operator Model feed).
-5. `/v1/sms/ingest` endpoint + canonical ledger merge (iPhone adapter, §9.1).
+5. `/v1/sms/ingest` endpoint + canonical ledger merge (iPhone adapter, §9.1) — **implemented & live** (`focusa_sms_ingest.py`, `test_focusa_sms_ingest.py`). Remaining: install iOS Shortcuts automation on the operator's iPhone or Mac relay using `/etc/focusa/sms/ingest-secret`.
 6. `send.body` filter not yet applied inside the send handler (host + tests ready).
 7. Home-repo root-owned `.git` subdirs still block commits from the portal home checkout.

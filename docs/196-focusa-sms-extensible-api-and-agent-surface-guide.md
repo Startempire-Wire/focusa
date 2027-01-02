@@ -429,10 +429,12 @@ All providers share one grant ledger (`grants.json`), one policy (`policy.json`)
 | Provider | `connector_kind` | Transport | Status |
 |---|---|---|---|
 | **Android (Google Messages)** | `google_messages` | Persistent Chromium CDP + `focusa-sms-ready-probe.mjs` | **Live (`ready`)** |
-| **iPhone (iOS Shortcuts)** | `iphone_shortcuts_ingest` | Signed `POST /v1/sms/ingest` webhook from iOS Automation | **Spec'd (`§9.1`)** |
-| **iPhone (Mac Messages.app)** | `iphone_mac_relay` | Supervised Mac relay reading iCloud-synced `chat.db` -> `/v1/sms/ingest` | **Alternative (`§9.1`)** |
+| **iPhone (iOS Shortcuts)** | `iphone_shortcuts_ingest` | Signed `POST /v1/sms/ingest` webhook from iOS Automation | **Live (`focusa_sms_ingest.py`)** |
+| **iPhone (Mac Messages.app)** | `iphone_mac_relay` | Supervised Mac relay reading iCloud-synced `chat.db` -> `/v1/sms/ingest` | **Live (`focusa_sms_ingest.py`)** |
 
-### iPhone Ingest Envelope (`POST /v1/sms/ingest`, target contract)
+Discover the live ingest contract with: `python3 /usr/local/libexec/focusa/focusa_sms_ingest.py --describe`
+
+### iPhone Ingest Envelope (`POST /v1/sms/ingest`, live on `127.0.0.1:8794`)
 
 ```json
 {
